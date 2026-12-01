@@ -3,8 +3,10 @@
 **Date:** 1 December 2026  
 **Active Workspace:** `C:\Users\LORD\Downloads\Advanced_Minor\SOMNISENSE_ADVANCED`  
 **Research Data Root:** `I:\SOMNISENSE_ADVANCED_DATA\`  
-**Current Phase:** Phase 2 — **COMPLETE (`PASS WITH CONDITIONS`)**  
-**Next Phase:** Phase 3 — **AWAITING PROJECT-LEAD AUTHORIZATION & HUMAN DATASET ACCESS**  
+**Git Branch / Remotes:** `main` / `0` remotes (zero pushes)  
+**Phase 1 Commit:** `654d276cf3d12d859f25e291158c4c48a0f4756e` (`Phase 1 — COMPLETE / PASS WITH CONDITIONS`)  
+**Phase 2 Baseline Commit:** `80ef44d0cf78ff5bb8e0995aebf18deb75deffc8` (`Phase 2 — COMPLETE / PASS WITH CONDITIONS`)  
+**Next Phase:** Phase 3 — **UNAUTHORIZED / NOT STARTED (AWAITING PROJECT-LEAD AUTHORIZATION & HUMAN DATASET ACCESS)**  
 
 ---
 
@@ -19,7 +21,7 @@
 
 ---
 
-## 2. Modified / Added Workspace Artifacts (Uncommitted Phase 2 Outputs)
+## 2. Committed Phase 2 Baseline Artifacts (`80ef44d0cf78ff5bb8e0995aebf18deb75deffc8`)
 
 - `.gitignore` *(anchored `/datasets/`, `/raw/`, `/data/`, etc. to repo root so `docs/datasets/` is tracked)*
 - `.python-version`
@@ -30,7 +32,8 @@
 - `docs/datasets/PHASE_2_DATA_ACQUISITION_REPORT.md`
 - `docs/datasets/PHASE_2_METADATA_AND_HEADER_AUDIT.md`
 - `docs/planning/PHASE_2_CLOSEOUT_REPORT.md`
-- `docs/planning/ANTIGRAVITY_EXECUTION_HANDOFF.md` *(updated)*
+- `docs/planning/ANTIGRAVITY_EXECUTION_HANDOFF.md`
+- Follow-up verification record: `docs/planning/PHASE_2_FINAL_COMMIT_REPORT.md` + updated handoff
 
 *(Note: `.venv/` is git-ignored; `I:\SOMNISENSE_ADVANCED_DATA\` is outside Git; SOMNISENSE Basic in `Minor_Project/` is untouched.)*
 
@@ -42,12 +45,12 @@
   - `PSG-Audio V3` (`10.11922/sciencedb.00345`) and `ScienceDB 19070 V5` (`10.57760/sciencedb.19070`) require logged-in `scidb.cn` session / FTP `Port 2121` retrieval for pilot sample bundles.
   - `MESA Sleep` requires Project-Lead NSRR DAUA submission on `sleepdata.org` (`ACCESS_PENDING_UNVERIFIED`).
 - **Deferred Binary:** `OSASUD` `dataset_OSAS.pickle` (`3,280,142,234` B, `CC0`) download and isolated conversion deferred to Phase 3 (avoiding ~1 MB/s bulk wait and Phase 2 deserialization prohibition).
-- **Unresolved Protocol Locks:** `[UNRESOLVED-META-1..2]`, `[UNRESOLVED-EVENT-1..3]`, `[UNRESOLVED-ENDPOINT-1..2]`.
+- **Unresolved Protocol Locks:** `[UNRESOLVED-META-1..3]` (including OSASUD native 75 Hz PPG vs. 80-sample packed waveform representation), `[UNRESOLVED-EVENT-1..3]`, `[UNRESOLVED-ENDPOINT-1..2]`.
 - **Quota Conservation:** Reuse Phase 1/2 docs rather than re-auditing Basic or repeating 2021–2026 literature searches.
 
 ---
 
 ## 4. Next Authorized Action (Wait for Project Lead)
 
-1. Review Phase 2 reports and authorize local commit of Phase 2 config/doc deliverables.
-2. Complete human ScienceDB pilot downloads (`psg_audio/`, `sciencedb_19070/`) and MESA DAUA submission before authorizing **Phase 3**.
+1. Complete human ScienceDB pilot downloads (`psg_audio/`, `sciencedb_19070/`) and MESA NSRR DAUA submission on `sleepdata.org`.
+2. Explicitly authorize **Phase 3** before starting header/sync inspection of PSG-Audio/`19070` or any dataset preprocessing.
