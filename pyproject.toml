@@ -1,0 +1,20 @@
+[project]
+name = "somnisense-advanced"
+version = "0.1.0"
+description = "SOMNISENSE ADVANCED: Quality-Aware Multimodal Sleep-Related Respiratory Event Detection Research Framework"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "defusedxml>=0.7.1",
+    "lxml>=5.3.0",
+    "numpy>=2.0.0,<3.0.0",
+    "pandas>=2.2.0,<3.0.0",
+    "pyedflib>=0.1.38",
+    "scipy>=1.14.0,<2.0.0",
+    "soundfile>=0.12.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+]

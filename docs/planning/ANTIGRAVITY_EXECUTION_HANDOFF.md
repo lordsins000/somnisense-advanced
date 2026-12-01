@@ -2,58 +2,52 @@
 
 **Date:** 1 December 2026  
 **Active Workspace:** `C:\Users\LORD\Downloads\Advanced_Minor\SOMNISENSE_ADVANCED`  
-**Current Phase:** Phase 1 — **COMPLETE (`PASS WITH CONDITIONS`)**  
-**Next Phase:** Phase 2 — **AWAITING EXPLICIT PROJECT-LEAD AUTHORIZATION**  
+**Research Data Root:** `I:\SOMNISENSE_ADVANCED_DATA\`  
+**Current Phase:** Phase 2 — **COMPLETE (`PASS WITH CONDITIONS`)**  
+**Next Phase:** Phase 3 — **AWAITING PROJECT-LEAD AUTHORIZATION & HUMAN DATASET ACCESS**  
 
 ---
 
-## 1. Completed Work
+## 1. Completed Work (Phase 1 + Phase 2)
 
-1. Verified exact workspace root (`C:\Users\LORD\Downloads\Advanced_Minor\SOMNISENSE_ADVANCED`), confirmed absence of parent `.git` or Basic overlap, and initialized a clean local Git repository (`main`, zero commits, zero remotes).
-2. Verified `C:` (`123.02 GiB` / `132.09 GB` free) and `I:` (`245.18 GiB` / `263.26 GB` free) on Disk 0 (`MTFDKBA1T0QGN-1BN1AABHA` NVMe SSD, Healthy/OK). `F:` BlackBox was never accessed.
-3. Audited SOMNISENSE Basic (`Minor_Project\SomniSense` and `SomniSense_Team`) strictly read-only, reconciling Phase 6/7 metrics, Model C `v1.0.0` SHA-256 hashes, SQE `v1.0.1` `AUD-001`/`AUD-006`/`AUD-008`/`AUD-016` limitations, and prior `19070`/`UCDDB` exposure.
-4. Executed focused Research Scientist investigation across 5 datasets (`PSG-Audio`, `ScienceDB 19070`, `MESA`, `UCDDB`, `OSASUD`) and 13 peer-reviewed/preprint studies (2021–2026), followed by orchestrator citation and storage-size verification.
-5. Produced all 12 required Phase 1 deliverables.
-
----
-
-## 2. Files Created in Workspace
-
-1. `.gitignore`
-2. `README.md`
-3. `docs/research/PHASE_1_RESEARCH_CHARTER.md`
-4. `docs/research/DATASET_ACCESS_AND_PROVENANCE_REGISTER.md`
-5. `docs/research/RELATED_WORK_AND_NOVELTY_ASSESSMENT.md`
-6. `docs/research/BASELINE_MODEL_AND_TARGET_AUDIT.md`
-7. `docs/research/VALIDATION_AND_STATISTICAL_ANALYSIS_PLAN.md`
-8. `docs/architecture/ADVANCED_TARGET_ARCHITECTURE.md`
-9. `docs/ethics/DATA_GOVERNANCE_AND_AI_TOOL_POLICY.md`
-10. `docs/planning/PHASE_1_ROADMAP_AND_ACCEPTANCE_GATES.md`
-11. `docs/planning/PHASE_1_CLOSEOUT_REPORT.md`
-12. `docs/planning/ANTIGRAVITY_EXECUTION_HANDOFF.md`
-
-*(Zero files modified outside `SOMNISENSE_ADVANCED`; zero datasets downloaded; zero `.venv` or packages installed.)*
+1. Committed all 12 Phase 1 baseline documents on `main` (`654d276cf3d12d859f25e291158c4c48a0f4756e`, `0` remotes, zero pushes).
+2. Initialized the 14-directory `I:\SOMNISENSE_ADVANCED_DATA\` hierarchy (`mesa_reserved` strictly empty). Remaining capacities: `C:` = `122.41 GiB` free, `I:` = `245.12 GiB` free.
+3. Initialized Python `3.12.16` `.venv/` using `uv 0.13.9` (`.python-version`, `pyproject.toml`, `uv.lock` with `20` resolved packages / `19` installed: `numpy`, `pandas`, `scipy`, `pyedflib`, `soundfile`, `lxml`, `defusedxml`, `pytest`), verified by smoke test and `uv pip check`.
+4. Acquired bounded pilot files (`9` files, `63,036,510` bytes = `0.0587 GiB`) in `I:\SOMNISENSE_ADVANCED_DATA\raw\`: `8` UCDDB pilot files (`100%` SHA-256 verified) + `1` OSASUD `CC0` companion notebook (`preprocess_dataset.ipynb`, read strictly as JSON without execution).
+5. Inspected UCDDB EDF headers/annotations locally via `pyedflib` (identifying `"Sound"`/`"Soud"` channel typo, `9.0 s` sub-threshold events, and `POSSIBLE` tags). On OSASUD, inspected notebook outputs establish an 80-sample packed waveform representation per segment/row; the relationship between the reported native 75 Hz acquisition rate and the 80-sample packed representation (resampling, padding, or other preprocessing) remains subject to verification against the original binary dataset and its authoritative preprocessing implementation.
+6. Recorded cryptographic checksums and sanitized metadata in `I:\SOMNISENSE_ADVANCED_DATA\manifests\raw_checksum_ledger.json` and `phase2_sanitized_header_metadata.json`.
 
 ---
 
-## 3. Verified Baseline & Environment Results
+## 2. Modified / Added Workspace Artifacts (Uncommitted Phase 2 Outputs)
 
-- **Model C `model_c_pipeline.joblib` SHA-256:** `faef00b08c6406bb0277c6ca05f15239acfc8365561d9c9a07eba3554939a6ca` (exact match).
-- **Hardware:** `i7-14650HX`, `16 GB RAM`, `NVIDIA GeForce RTX 5050 Laptop GPU` (`8,151 MiB` VRAM, Driver `621.24`).
-- **Toolchain:** `git 2.56.0.windows.4`, `uv 0.13.9`, system `Python 3.15.2`.
+- `.gitignore` *(anchored `/datasets/`, `/raw/`, `/data/`, etc. to repo root so `docs/datasets/` is tracked)*
+- `.python-version`
+- `pyproject.toml`
+- `uv.lock`
+- `docs/planning/PHASE_1_BASELINE_COMMIT_REPORT.md`
+- `docs/planning/PHASE_2_ENVIRONMENT_SETUP_REPORT.md`
+- `docs/datasets/PHASE_2_DATA_ACQUISITION_REPORT.md`
+- `docs/datasets/PHASE_2_METADATA_AND_HEADER_AUDIT.md`
+- `docs/planning/PHASE_2_CLOSEOUT_REPORT.md`
+- `docs/planning/ANTIGRAVITY_EXECUTION_HANDOFF.md` *(updated)*
+
+*(Note: `.venv/` is git-ignored; `I:\SOMNISENSE_ADVANCED_DATA\` is outside Git; SOMNISENSE Basic in `Minor_Project/` is untouched.)*
 
 ---
 
-## 4. Unresolved Issues & Quota-Sensitive Next Operations
+## 3. Unresolved Issues & Quota-Sensitive Next Operations
 
-- **Storage Oversize:** Full PSG-Audio (~986 GB) and full MESA (~385 GB) exceed `I:\` (`245.18 GiB` free on Disk 0 NVMe SSD). Phase 2 requires **selective acquisition** (selected recordings/batches or remote/selective retrieval), **immutable raw preservation** in `I:\SOMNISENSE_ADVANCED_DATA\raw\`, and separate derived-data caching (never routine raw deletion).
-- **Access & Metadata Pending:** MESA NSRR DUA (`ACCESS_PENDING_UNVERIFIED`); PSG-Audio official ScienceDB V3 FTP vs. incomplete Hugging Face mirror (~41% missing); raw EDF/RML/JSON 3% vs. 4% hypopnea rules; OSASUD `.pickle` PPG rate check (`75 Hz` vs. `80 Hz`); Basic `inference.py` on-disk (`1e121ebb...`) vs. manifest (`eeae1f80...`) note.
-- **Unresolved Protocol Locks:** `[UNRESOLVED-EVENT-1..3]` (event merge gap, lagged-$\text{SpO}_2$ boundary tolerance, hysteresis thresholds) and `[UNRESOLVED-ENDPOINT-1..2]` (cross-device retention margin $\delta_{\text{transfer}}$, whole-night awake false-alarm ceiling) to lock in Phase 2/3 after raw inspection.
-- **Quota-Sensitive Operations Remaining:** Any Phase 2+ code generation/inspection should reuse these Phase 1 docs rather than re-searching 2021–2026 literature or re-auditing Basic.
+- **Human Login / DUA Required:**
+  - `PSG-Audio V3` (`10.11922/sciencedb.00345`) and `ScienceDB 19070 V5` (`10.57760/sciencedb.19070`) require logged-in `scidb.cn` session / FTP `Port 2121` retrieval for pilot sample bundles.
+  - `MESA Sleep` requires Project-Lead NSRR DAUA submission on `sleepdata.org` (`ACCESS_PENDING_UNVERIFIED`).
+- **Deferred Binary:** `OSASUD` `dataset_OSAS.pickle` (`3,280,142,234` B, `CC0`) download and isolated conversion deferred to Phase 3 (avoiding ~1 MB/s bulk wait and Phase 2 deserialization prohibition).
+- **Unresolved Protocol Locks:** `[UNRESOLVED-META-1..2]`, `[UNRESOLVED-EVENT-1..3]`, `[UNRESOLVED-ENDPOINT-1..2]`.
+- **Quota Conservation:** Reuse Phase 1/2 docs rather than re-auditing Basic or repeating 2021–2026 literature searches.
 
 ---
 
-## 5. Next Authorized Action (Wait for Project Lead)
+## 4. Next Authorized Action (Wait for Project Lead)
 
-1. Obtain explicit Project-Lead authorization to commit Phase 1 docs to `SOMNISENSE_ADVANCED` (`main`) and begin **Phase 2**.
-2. Upon authorization: create `I:\SOMNISENSE_ADVANCED_DATA\`, initialize pinned `uv` `.venv` (Python `3.11`/`3.12`), submit NSRR MESA DUA, and run bounded metadata/header verification downloads on `I:\`.
+1. Review Phase 2 reports and authorize local commit of Phase 2 config/doc deliverables.
+2. Complete human ScienceDB pilot downloads (`psg_audio/`, `sciencedb_19070/`) and MESA DAUA submission before authorizing **Phase 3**.

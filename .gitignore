@@ -23,11 +23,11 @@ __pycache__/
 *.dua
 
 # Raw & derived biomedical datasets (must live on I:\SOMNISENSE_ADVANCED_DATA\)
-data/
-datasets/
-raw/
-interim/
-processed/
+/data/
+/datasets/
+/raw/
+/interim/
+/processed/
 *.edf
 *.bdf
 *.rec
@@ -46,15 +46,15 @@ processed/
 *.csv.gz
 
 # Caches, spectrograms & generated feature tables
-spectrogram_cache/
-feature_cache/
+/spectrogram_cache/
+/feature_cache/
 .cache/
 *.cache
 
 # Model weights, checkpoints & experiment outputs
-checkpoints/
-model_checkpoints/
-experiment_outputs/
+/checkpoints/
+/model_checkpoints/
+/experiment_outputs/
 mlruns/
 wandb/
 *.pt
