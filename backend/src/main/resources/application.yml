@@ -1,0 +1,135 @@
+spring:
+  application:
+    name: somnisense-advanced-backend
+  profiles:
+    default: prod
+  datasource:
+    # Production has no implicit local database target. The startup safety guard
+    # rejects this intentionally incomplete URL unless deployment configuration supplies a host.
+    url: jdbc:postgresql://${SOMNISENSE_DB_HOST:}:${SOMNISENSE_DB_PORT:5432}/${SOMNISENSE_DB_NAME:somnisense_advanced}
+    username: ${SOMNISENSE_APP_USER:somnisense_app}
+    password: ${SOMNISENSE_APP_PASSWORD:}
+    hikari:
+      maximum-pool-size: 8
+      minimum-idle: 2
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    # Must be explicitly supplied; startup safety validation rejects an unset value.
+    enabled: ${SPRING_FLYWAY_ENABLED:}
+    locations: classpath:db/migration
+    user: ${SOMNISENSE_MIGRATOR_USER:somnisense_migrator}
+    password: ${SOMNISENSE_MIGRATOR_PASSWORD:}
+  session:
+    store-type: jdbc
+    timeout: 30m
+    jdbc:
+      initialize-schema: never
+      table-name: SPRING_SESSION
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: 2147483648
+      max-request-size: 2147483648
+      file-size-threshold: 65536
+      resolve-lazily: true
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:https://oidc-unconfigured.invalid}
+
+server:
+  port: ${SERVER_PORT:8080}
+  forward-headers-strategy: framework
+  servlet:
+    session:
+      cookie:
+        name: ${SOMNISENSE_SESSION_COOKIE_NAME:__Host-SOMNISENSE_SESSION}
+        http-only: true
+        secure: true
+        same-site: lax
+        path: /
+  error:
+    include-stacktrace: never
+    include-message: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+      show-components: never
+      status:
+        http-mapping:
+          down: 503
+          out-of-service: 503
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db
+  metrics:
+    enable:
+      all: true
+logging:
+  structured:
+    format:
+      console: logstash
+
+springdoc:
+  api-docs:
+    enabled: false
+    path: /v3/api-docs
+  swagger-ui:
+    enabled: false
+    path: /swagger-ui/index.html
+
+somnisense:
+  storage:
+    root: ${SOMNISENSE_STORAGE_ROOT:/var/lib/somnisense/app_storage}
+    max-audio-bytes: 2147483648
+    max-text-asset-bytes: 536870912
+  security:
+    local-dev-auth-enabled: false
+    local-jwt-secret: ${SOMNISENSE_LOCAL_JWT_SECRET:}
+    oidc:
+      enabled: ${SOMNISENSE_OIDC_ENABLED:false}
+      registration-id: keycloak
+      issuer-uri: ${OIDC_ISSUER_URI:}
+      client-id: ${SOMNISENSE_OIDC_CLIENT_ID:}
+      client-secret: ${SOMNISENSE_OIDC_CLIENT_SECRET:}
+      expected-audience: ${SOMNISENSE_OIDC_EXPECTED_AUDIENCE:somnisense-advanced-api}
+      session-cookie-name: ${SOMNISENSE_SESSION_COOKIE_NAME:__Host-SOMNISENSE_SESSION}
+      max-sessions-per-user: ${SOMNISENSE_MAX_SESSIONS_PER_USER:3}
+      post-login-redirect-uri: ${SOMNISENSE_OIDC_POST_LOGIN_REDIRECT_URI:/}
+      post-logout-redirect-uri: ${SOMNISENSE_OIDC_POST_LOGOUT_REDIRECT_URI:/}
+  async:
+    core-pool-size: 2
+    max-pool-size: 2
+    queue-capacity: 8
+    run-timeout-seconds: 300
+  inference:
+    enabled: ${SOMNISENSE_INFERENCE_ENABLED:false}
+    base-url: ${SOMNISENSE_FASTAPI_URL:http://127.0.0.1:8090}
+    internal-service-token: ${SOMNISENSE_INTERNAL_SERVICE_TOKEN:}
+    runtime-bundles-root: ${SOMNISENSE_RUNTIME_BUNDLES_ROOT:/var/lib/somnisense/runtime_bundles}
+    connect-timeout-seconds: 5
+    request-timeout-seconds: 240
+    max-processed-audio-samples: ${SOMNISENSE_MAX_PROCESSED_AUDIO_SAMPLES:144000000}
+    max-audio-memory-budget-mb: ${SOMNISENSE_MAX_AUDIO_MEMORY_BUDGET_MB:6144}
+    min-audio-coverage-ratio-for-long-timeline: ${SOMNISENSE_MIN_AUDIO_COVERAGE_RATIO_FOR_LONG_TIMELINE:0.05}
+    min-spo2-density-for-long-audio: ${SOMNISENSE_MIN_SPO2_DENSITY_FOR_LONG_AUDIO:0.01}
+  simulator:
+    enabled: ${SOMNISENSE_SIMULATOR_ENABLED:false}
+    base-url: ${SOMNISENSE_SIMULATOR_URL:http://127.0.0.1:8091}
+    simulator-service-token: ${SOMNISENSE_SIMULATOR_SERVICE_TOKEN:}
+    connect-timeout-seconds: 5
+    request-timeout-seconds: 30

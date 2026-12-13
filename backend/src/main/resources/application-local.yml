@@ -1,0 +1,43 @@
+spring:
+  config:
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:../.env[.properties]
+  datasource:
+    url: jdbc:postgresql://${SOMNISENSE_DB_HOST:127.0.0.1}:${SOMNISENSE_DB_PORT:5435}/${SOMNISENSE_DB_NAME:somnisense_advanced}
+  flyway:
+    # Testcontainers may use Flyway on random isolated ports. The startup guard
+    # rejects Flyway for the ordinary Stage 5 runtime target (:5435).
+    enabled: ${SPRING_FLYWAY_ENABLED:true}
+
+server:
+  address: 127.0.0.1
+  port: ${SERVER_PORT:8081}
+  servlet:
+    session:
+      cookie:
+        name: ${SOMNISENSE_SESSION_COOKIE_NAME:SOMNISENSE_SESSION}
+        http-only: true
+        secure: false
+        same-site: lax
+        path: /
+
+somnisense:
+  storage:
+    root: ${SOMNISENSE_STORAGE_ROOT:./data/app_storage}
+  security:
+    local-dev-auth-enabled: true
+    oidc:
+      enabled: ${SOMNISENSE_OIDC_ENABLED:false}
+      session-cookie-name: ${SOMNISENSE_SESSION_COOKIE_NAME:SOMNISENSE_SESSION}
+  inference:
+    enabled: ${SOMNISENSE_INFERENCE_ENABLED:false}
+    runtime-bundles-root: ${SOMNISENSE_RUNTIME_BUNDLES_ROOT:./data/runtime_bundles}
+  simulator:
+    enabled: ${SOMNISENSE_SIMULATOR_ENABLED:false}
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
