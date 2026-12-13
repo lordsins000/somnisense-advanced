@@ -1,8 +1,8 @@
 # SOMNISENSE ADVANCED — P1–P7 Master Execution Register
 
 **Register status:** Authoritative planning baseline; no P1–P7 implementation is started or implied by this document.  
-**Evidence cut-off:** 2026-12-13 (Asia/Calcutta), updated after follow-up P1 Windows verification and M4 isolation check.  
-**Current gate:** P1 Windows/regression verification is **`27/27` PASS** (`READY FOR PROJECT-LEAD ACCEPTANCE`, pending M4 isolated Linux/single-JVM decision or CI run; not yet `CLOSED`). P2 engineering is not authorized to begin until P1 closes and P2-specific decisions are approved. P7 remains separately gated.
+**Evidence cut-off:** 2026-12-13 (Asia/Calcutta), updated after GitHub Actions P1 CI execution (`Run 49122995113`).  
+**Current gate:** **P1 is `CLOSED`** (`27/27` local Windows PASS + GitHub Windows `27/27` PASS + GitHub Ubuntu isolated PostgreSQL 19 M4 `2/2` PASS on commit `c791acfd5e10d79cedbbbef7e7c385e2cb9694d4`). **P2** engineering remains awaiting explicit Project-Lead policy decisions and authorization before starting. P7 remains separately gated.
 
 ## 1. Purpose and evidence rules
 
@@ -34,34 +34,34 @@ These controls apply to every phase:
 
 | Track | Current status | Basis |
 |---|---|---|
-| P1 configuration/startup safety | **Implemented; Windows `27/27` PASS; M4 isolated run pending decision (`READY FOR PROJECT-LEAD ACCEPTANCE`)** | Follow-up Windows verification under `LAPTOP-IG5EAR97\LORD` passed preflight, both `SecurityConfigFailClosedTest` storage methods (`1/1` each), full `SecurityConfigFailClosedTest` (`6/6`), and the 5-class targeted suite (`27/27`, 0 fail/error/skip, `-javaagent` for sandboxed Mockito). Fresh `M4AdminGovernanceIntegrationTest` remains unexecuted without GitHub due to missing Ubuntu/Linux host and active unrelated `/somnisense-backend-1` JVM container. |
-| P1-V artifact-publication verification | **Prepared; not executed in CI** | A manual-only Windows/Ubuntu GitHub Actions workflow was prepared. No Actions result is in the inspected evidence. The workflow is a verification mechanism, not queue remediation and not proof of publication or test success. |
+| P1 configuration/startup safety | **CLOSED (`PASS`)** | Local Windows preflight + 5-class targeted suite (`27/27` PASS) plus GitHub Actions `Run 49122995113` (`windows-latest`: preflight `PASS`, traversal `1/1`, portable-root `1/1`, `SecurityConfigFailClosedTest` `6/6`, 5-class suite `27/27`; `ubuntu-latest`: isolated PG19 Testcontainers + Flyway `V1`–`V13`, `M4AdminGovernanceIntegrationTest` `2/2` PASS; 0 failures/errors/skips). |
+| P1-V artifact-publication verification | **CLOSED (`PASS`)** | Published curated P1 scope to private `lordsins000/somnisense-advanced` (`p1/independent-verification`, `c791acfd5e10d79cedbbbef7e7c385e2cb9694d4`), fixed job-level `runner.temp` YAML defect and sanitized preflight/tool artifacts, executed manual dispatch (`Run 49122995113`), downloaded sanitized artifacts to `backend/target/p1-ci-artifacts-49122995113/`. |
 | P2-Q queue/session durability | **Proposed plan only; not implemented/authorized** | `P2_IMPLEMENTATION_AND_ACCEPTANCE_PLAN.md` documents current queue behavior and a proposed design. P1 remains a prerequisite. |
 | P3–P7 | **Original P0 roadmap proposal; not demonstrated complete** | Scope is in the P0 register. No phase-specific completion reports were found that close these P tracks. |
 
-The P0/M6/A1 and P1 documents use distinct verdict systems and dates. This register does not retroactively revise them. `M6_FINAL_ACCEPTANCE_REPORT.md` records M6 `PASS WITH CONDITIONS`; it does not supersede P1's initial `BLOCKED` result or current conditional non-`CLOSED` status.
+The P0/M6/A1 and P1 documents use distinct verdict systems and dates. This register does not retroactively revise them. `M6_FINAL_ACCEPTANCE_REPORT.md` records M6 `PASS WITH CONDITIONS`; it did not supersede P1's earlier `BLOCKED`/conditional phases, which are now superseded by P1's `CLOSED` status following local `27/27` and GitHub Actions `Run 49122995113` verification.
 
 ## 4. P1 — Startup and runtime safety guardrails
 
 **Original scope:** P0-05 startup/Flyway target protection and P0-10 actuator-info configuration/security discrepancy; no migration.  
-**Current status:** implementation verified; Windows preflight and `27/27` targeted P1 regression suite **PASS**; formal `CLOSED` status awaits M4 isolated Linux/single-JVM verification or explicit Project-Lead acceptance of historical M6 `2/2` evidence (`READY FOR PROJECT-LEAD ACCEPTANCE`).
+**Current status:** **`CLOSED`** — implementation verified locally (`27/27` Windows PASS) and independently on GitHub Actions [`Run 49122995113`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49122995113) (`windows-latest` `27/27` PASS + `ubuntu-latest` isolated PostgreSQL 19 `M4AdminGovernanceIntegrationTest` `2/2` PASS).
 
 ### Verified current evidence
 
-- Windows Java 25 preflight under workstation account `LAPTOP-IG5EAR97\LORD` passed across `C:\Windows`, `C:\Users\LORD`, `C:\Users\LORD\Downloads`, workspace root, newly created `backend/target` directory, and `java.io.tmpdir` (`toRealPath()`, `toRealPath(NOFOLLOW_LINKS)`, non-symlink attributes, read/write round-trips). `C:\Users\LORD\Downloads` had zero reparse points/junctions (`Attrs=ReadOnly, Directory`); the earlier `AccessDeniedException` occurred only under `LAPTOP-IG5EAR97\CodexSandboxOffline`.
-- Separate offline Windows Maven runs all passed with 0 failures, 0 errors, and 0 skips (`SecurityConfigFailClosedTest#storageAdapterRejectsPathTraversalAndDrivePrefixedKeys` `1/1`, `SecurityConfigFailClosedTest#storageAdapterRejectsBlankRootAndResolvesPortableForwardSlashTempDir` `1/1`, full `SecurityConfigFailClosedTest` `6/6`).
-- Follow-up 5-class targeted run in `P1_FINAL_VERIFICATION_REPORT.md` (§G2): **27 tests; 27 passed, 0 failures, 0 errors, 0 skipped** (`ActuatorHealthConfigurationTest` 3/3, `DatabaseStartupSafetyTest` 16/16, `OperationalMetricsTest` 1/1, `RequestCorrelationTest` 1/1, `SecurityConfigFailClosedTest` 6/6; cached `-javaagent:...\byte-buddy-agent-1.18.17.jar` supplied via `-DargLine` in Antigravity's Low Mandatory Level sandbox). No source or test assertions were weakened.
-- `M4AdminGovernanceIntegrationTest` static config is verified isolated (`postgres:19.0-alpine3.23`, `@DynamicPropertySource` `postgres::getJdbcUrl`, `spring.flyway.enabled=true`, `@TempDir`, `@AfterAll postgres.stop()`, no fixed port or host volume). Fresh local execution was **not run** because two workstation prerequisites were unmet without GitHub: host OS is Windows 11 with no Linux/Ubuntu WSL distro (`wsl --list --verbose` lists only `docker-desktop`), and unrelated `/somnisense-backend-1` JVM container was already running concurrently (`Up 4 hours`, `4.98 GiB` free host RAM). Historical M6 `2/2` evidence exists (`M6_FINAL_ACCEPTANCE_REPORT.md`).
-- A separate manual-only Actions workflow exists in `.github/workflows/p1-independent-verification.yml` for independent Windows filesystem and Ubuntu M4 verification. It has not executed. Its existence is not test evidence.
-- The P1 report corrects the local configuration description: `application-local.yml` defaults Flyway to true; ordinary `:5435` runtime requires explicit Flyway false. The runbook documents this fail-closed behavior.
+- **Local Windows workstation verification (`2026-12-13`):** Java 25 preflight (`laptop-ig5ear97\lord`), both individual `SecurityConfigFailClosedTest` storage methods (`1/1` each), full `SecurityConfigFailClosedTest` (`6/6`), and 5-class targeted regression suite (`27/27` PASS, `-javaagent` for sandboxed Mockito) all passed with zero code/assertion weakening.
+- **GitHub Actions `Run 49122995113` (`c791acfd5e10d79cedbbbef7e7c385e2cb9694d4`, branch `p1/independent-verification`):**
+  - `Windows filesystem and P1 regressions` (`151108331071`, `windows-latest`): Temurin `25.0.5.1+2`, checksum-verified Maven `3.9.16`, Java filesystem preflight `PASS` (sanitized), `windows-traversal` (`1/1`), `windows-portable-root` (`1/1`), `windows-security-class` (`6/6`), `windows-p1-regressions` (**27/27 PASS**, 0 failures/errors/skips).
+  - `Isolated M4 PostgreSQL Testcontainers verification` (`151108330837`, `ubuntu-latest`): Docker preflight + M4 static isolation guard passed; `testcontainers/ryuk:0.14.0` + ephemeral `postgres:19.0-alpine3.23` container started dynamically (`PT5.058587191S`); Flyway validated and applied all 13 migrations (`V1`–`V13`) cleanly; `M4AdminGovernanceIntegrationTest` **2/2 PASS** (0 failures/errors/skips); container stopped cleanly on JVM exit (`39` sanitized lifecycle lines + Surefire XML downloaded to `backend/target/p1-ci-artifacts-49122995113/`).
+- **Workflow & `.gitignore` hardening:** Fixed `JAVA_TOOL_OPTIONS` `runner.temp` scope in `.github/workflows/p1-independent-verification.yml`, added path/env redaction on `windows-preflight.txt` and `tool-versions.txt`, and expanded `.gitignore` to exclude `node_modules/`, `target/`, `backend/target/`, `*.dump`, `*.bak`, `pgdata/`, `keycloak_data/`.
+- `V1`–`V13` SQL SHA-256 baseline hashes verified unchanged (`0` drift); canonical `:5434` (`V12`) and local Stage 5 `:5435` (`V13`) untouched.
 
-### Exact closure blockers and evidence required
+### Closure verification checklist
 
-1. **Windows filesystem path tests (CLEARED locally):** Passed preflight, both named methods (`1/1` each), full `SecurityConfigFailClosedTest` (`6/6`), and 5-class suite (`27/27`) under workstation account `LAPTOP-IG5EAR97\LORD` with zero code/assertion weakening.
-2. **M4 isolation (OUTSTANDING DECISION / ENVIRONMENT PREREQUISITE):** Either run only `M4AdminGovernanceIntegrationTest` on an isolated Ubuntu/Linux host/runner with Docker/Testcontainers and zero simultaneous backend JVMs (capturing Surefire XML and start/stop lifecycle evidence without touching `:5434`/`:5435`), **or** record an explicit Project-Lead acceptance decision accepting existing historical M6 `2/2` M4 evidence.
-3. Configuration/default docs and `V1`–`V13` SHA-256 baseline hashes verified consistent (`0` drift).
+1. **Windows filesystem path tests (`CLOSED`):** Verified both locally (`27/27`) and on independent `windows-latest` runner (`preflight=PASS`, `1/1`, `1/1`, `6/6`, `27/27`) with zero assertion/security weakening.
+2. **M4 isolation (`CLOSED`):** Executed `M4AdminGovernanceIntegrationTest` alone on isolated `ubuntu-latest` Docker/Testcontainers with `postgres:19.0-alpine3.23`, dynamic JDBC URL, random port, zero shared DB, and verified lifecycle cleanup (`2/2` PASS).
+3. **Artifacts, consistency & checksums (`CLOSED`):** Downloaded sanitized CI artifacts to `backend/target/p1-ci-artifacts-49122995113/`; recorded closure evidence across P1 QA docs and this register.
 
-**P1 acceptance:** With Windows `27/27` verification complete, P1 is **READY FOR PROJECT-LEAD ACCEPTANCE** and awaits resolution of the single outstanding M4 gate (fresh isolated Ubuntu/Linux single-JVM Testcontainers run vs explicit historical `2/2` acceptance) before transitioning to `CLOSED`. P1-V completion means verification only; no GitHub Actions run is presumed here.
+**P1 acceptance:** All formal P1 closure conditions are satisfied. **P1 is `CLOSED`.**
 
 ## 5. P1-V — Artifact-publication verification (separate verification lane)
 
@@ -71,7 +71,7 @@ The P0/M6/A1 and P1 documents use distinct verdict systems and dates. This regis
 
 **Acceptance/deliverables:** both jobs complete successfully; Windows method/class/regression reports show zero failures/errors/skips; M4 Surefire report shows successful test counts and sanitized Testcontainers lifecycle evidence; uploaded artifacts are sanitized and retained under the workflow policy; manual trigger and workflow run URL/commit SHA are recorded. A skipped job, absent report, failed preflight or unavailable remote is an incomplete result, not a pass.
 
-**Current status:** workflow prepared in the local worktree; remote publication and GitHub execution were not verified in the evidence inspected for this register. No claim of CI pass.
+**Current status:** **`CLOSED (PASS)`** via private `lordsins000/somnisense-advanced` (`p1/independent-verification` @ `c791acfd5e10d79cedbbbef7e7c385e2cb9694d4`), manual dispatch [`Run 49122995113`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49122995113), both jobs passing (`27/27` Windows + `2/2` Ubuntu M4), and sanitized artifacts archived under `backend/target/p1-ci-artifacts-49122995113/`. No speculative application or test code change was required.
 
 ## 6. P2-Q — Durable queue, retry and recovery resilience
 
@@ -210,8 +210,8 @@ Parallel work is permitted only where dependencies do not overlap and resource/s
 
 | Decision | Required before | Current disposition |
 |---|---|---|
-| Publish/dispatch P1-V workflow vs accept local Windows `27/27` + historical M6 M4 evidence | P1 closure | Local Windows `27/27` passed (`2026-12-13`). M4 isolated Linux/single-JVM prerequisite unmet without GitHub; P1-V prepared but unexecuted. |
-| Accept M4 historical `2/2` evidence versus require isolated fresh Linux/single-JVM Testcontainers run | P1 closure | `M4AdminGovernanceIntegrationTest` source isolation verified; fresh run blocked locally by Windows host + concurrent `/somnisense-backend-1` JVM container. Awaits Project-Lead decision. |
+| Publish/dispatch P1-V workflow and accept hosted runner evidence | P1 closure | **Resolved (`2026-12-13`):** Published to private `lordsins000/somnisense-advanced`, manually dispatched `Run 49122995113`, both jobs passed (`27/27` Windows + `2/2` Ubuntu M4). |
+| Accept M4 historical `2/2` evidence versus require isolated fresh Linux/single-JVM Testcontainers run | P1 closure | **Resolved (`2026-12-13`):** Fresh isolated Ubuntu PostgreSQL 19 `M4AdminGovernanceIntegrationTest` executed and passed (`2/2`) in `Run 49122995113`. |
 | P2 attempt limit/default, transient error taxonomy and backoff | P2-Q implementation | Proposed max 3, 2s base/30s cap only; not approved. |
 | Failed-session/user retry semantics and recovery readiness policy | P2-Q implementation | Open. |
 | Durable backoff requiring V14 or compatible V13 mechanism | P2-Q implementation | Open; V1–V13 frozen. |
@@ -239,4 +239,4 @@ Implementation evidence inspected for P2 includes `backend/src/main/java/com/som
 
 ## 15. Final status statement
 
-P1 Windows filesystem & startup-safety verification is **`27/27` PASS**, leaving P1 **READY FOR PROJECT-LEAD ACCEPTANCE** conditional on resolving the single remaining M4 gate (fresh isolated Ubuntu/Linux single-JVM Testcontainers execution vs explicit Project-Lead acceptance of historical M6 `2/2` evidence). P1-V is prepared but unexecuted. P2-Q is proposed and awaits P1 closure plus policy approval. P3–P7 retain the original P0 roadmap scope, are not represented as complete, and require their stated evidence; V14 and all P7 work remain separately gated. No P1–P7 implementation is authorized by this register.
+P1 and P1-V are **CLOSED (`PASS`)**: Windows filesystem & startup-safety verification (`27/27` local + `27/27` CI) and isolated Ubuntu PostgreSQL 19 Testcontainers M4 verification (`2/2` CI) all passed cleanly in GitHub Actions `Run 49122995113` (`c791acfd5e10d79cedbbbef7e7c385e2cb9694d4`). **Next eligible track is P2-Q**, which remains **proposed only** and requires Project-Lead approval of the P2 policy decisions (§13) before implementation begins. P3–P7 retain the original P0 roadmap scope, are not represented as complete, and require their stated evidence; V14 and all P7 work remain separately gated. No P2–P7 implementation is authorized by this register.
