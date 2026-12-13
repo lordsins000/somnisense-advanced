@@ -66,6 +66,7 @@ wandb/
 *.onnx
 
 # Logs, temporary files & OS artifacts
+catboost_info/
 logs/
 *.log
 tmp/
@@ -74,3 +75,12 @@ temp/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Node modules, Java/Maven build outputs & local runtime volumes
+node_modules/
+target/
+backend/target/
+*.dump
+*.bak
+pgdata/
+keycloak_data/

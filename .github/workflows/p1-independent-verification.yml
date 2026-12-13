@@ -1,0 +1,515 @@
+name: P1 Independent Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p1-independent-verification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-filesystem-and-regressions:
+    name: Windows filesystem and P1 regressions
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=${{ runner.temp }}
+    steps:
+      - name: Checkout source without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: pwsh
+        run: |
+          $version = '3.9.16'
+          $archive = Join-Path $env:RUNNER_TEMP "apache-maven-$version-bin.zip"
+          $url = "https://downloads.apache.org/maven/maven-3/$version/binaries/apache-maven-$version-bin.zip"
+          $expected = 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Apache Maven archive SHA-512 mismatch: $actual" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $mavenHome = Join-Path $env:RUNNER_TEMP "apache-maven-$version"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $mavenHome 'bin')
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "MAVEN_HOME=$mavenHome"
+          & (Join-Path $mavenHome 'bin\mvn.cmd') --version
+
+      - name: Create artifact staging directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'backend/target/p1-verification-artifacts/windows' | Out-Null
+
+      - name: Run Java 25 Windows filesystem preflight
+        id: windows_preflight
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $artifact = Join-Path $env:GITHUB_WORKSPACE 'backend/target/p1-verification-artifacts/windows/windows-preflight.txt'
+          $artifactRoot = Split-Path -Parent $artifact
+          $source = Join-Path $env:RUNNER_TEMP 'P1WindowsFilesystemPreflight.java'
+          $classes = Join-Path $env:RUNNER_TEMP 'p1-windows-preflight-classes'
+          New-Item -ItemType Directory -Force -Path $classes | Out-Null
+          $javaSource = @'
+          import java.nio.file.*;
+          import java.nio.file.attribute.BasicFileAttributes;
+          import java.util.UUID;
+
+          public final class P1WindowsFilesystemPreflight {
+            private static Path verifyDirectory(String label, Path path) throws Exception {
+              Path absolute = path.toAbsolutePath();
+              Path normalized = absolute.normalize();
+              Path normalizationProbe = normalized.resolve(".").resolve("normalization-child").resolve("..").normalize();
+              if (!absolute.isAbsolute() || !normalized.equals(normalizationProbe)) throw new IllegalStateException(label + " absolute/normalization check failed");
+              if (!Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS)) throw new IllegalStateException(label + " is not an ordinary directory");
+              if (Files.isSymbolicLink(normalized)) throw new IllegalStateException(label + " is a symbolic link");
+              BasicFileAttributes attributes = Files.readAttributes(normalized, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+              if (!attributes.isDirectory() || attributes.isSymbolicLink()) throw new IllegalStateException(label + " has unexpected filesystem attributes");
+              Path real = normalized.toRealPath();
+              System.out.println(label + ".absolute=" + absolute);
+              System.out.println(label + ".normalized=" + normalized);
+              System.out.println(label + ".normalization=PASS");
+              System.out.println(label + ".realPath=" + real);
+              System.out.println(label + ".ordinaryDirectory=true");
+              return real;
+            }
+
+            public static void main(String[] args) throws Exception {
+              Path workspace = Path.of(args[0]);
+              Path workspaceProbeBase = Path.of(args[1]);
+              Path tempBase = Path.of(System.getProperty("java.io.tmpdir"));
+              verifyDirectory("workspace", workspace);
+              Files.createDirectories(workspaceProbeBase);
+              verifyDirectory("workspaceProbeBase", workspaceProbeBase);
+              Path newWorkspaceDirectory = Files.createTempDirectory(workspaceProbeBase, "p1-workspace-preflight-");
+              verifyDirectory("newWorkspaceDirectory", newWorkspaceDirectory);
+              Files.createDirectories(tempBase);
+              verifyDirectory("junitTempBase", tempBase);
+              Path newDirectory = Files.createTempDirectory(tempBase, "p1-junit-tempdir-preflight-");
+              verifyDirectory("newJunitTempDirectory", newDirectory);
+              Path marker = newWorkspaceDirectory.resolve("round-trip.txt");
+              String expected = "somnisense-p1-windows-filesystem-preflight";
+              Files.writeString(marker, expected, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+              String actual = Files.readString(marker);
+              if (!expected.equals(actual)) throw new IllegalStateException("filesystem read/write round-trip mismatch");
+              Path junitMarker = newDirectory.resolve("round-trip.txt");
+              Files.writeString(junitMarker, expected, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+              if (!expected.equals(Files.readString(junitMarker))) throw new IllegalStateException("JUnit temp filesystem read/write round-trip mismatch");
+              System.out.println("workspaceFileWriteReadRoundTrip=SUCCESS");
+              System.out.println("junitTempFileWriteReadRoundTrip=SUCCESS");
+              System.out.println("java.io.tmpdir=" + tempBase.toAbsolutePath().normalize());
+              System.out.println("junitTempDirectoryRealPath=" + newDirectory.toRealPath());
+              System.out.println("preflight=PASS");
+            }
+          }
+          '@
+          Set-Content -LiteralPath $source -Value $javaSource -Encoding utf8NoBOM
+          $transcript = Join-Path $env:RUNNER_TEMP 'p1-windows-preflight-console.txt'
+          try {
+            & javac --release 25 -d $classes $source 2>&1 | Tee-Object -FilePath $transcript
+            if ($LASTEXITCODE -ne 0) { throw "javac preflight compilation failed with exit code $LASTEXITCODE" }
+            & java -cp $classes P1WindowsFilesystemPreflight $env:GITHUB_WORKSPACE $artifactRoot 2>&1 | Tee-Object -FilePath $transcript -Append
+            if ($LASTEXITCODE -ne 0) { throw "Java filesystem preflight failed with exit code $LASTEXITCODE" }
+            Copy-Item -LiteralPath $transcript -Destination $artifact -Force
+            if (-not (Select-String -LiteralPath $artifact -SimpleMatch 'preflight=PASS' -Quiet)) { throw 'Preflight did not report PASS' }
+            $rawPreflight = Get-Content -LiteralPath $artifact -Raw
+            $sanitizedPreflight = $rawPreflight.Replace($env:GITHUB_WORKSPACE, '<workspace>').Replace($env:RUNNER_TEMP, '<runner-temp>')
+            if ($env:USERPROFILE) { $sanitizedPreflight = $sanitizedPreflight.Replace($env:USERPROFILE, '<user-profile>') }
+            Set-Content -LiteralPath $artifact -Value $sanitizedPreflight -Encoding utf8NoBOM
+          } catch {
+            if (Test-Path -LiteralPath $transcript) {
+              $rawFail = Get-Content -LiteralPath $transcript -Raw
+              $sanitizedFail = $rawFail.Replace($env:GITHUB_WORKSPACE, '<workspace>').Replace($env:RUNNER_TEMP, '<runner-temp>')
+              if ($env:USERPROFILE) { $sanitizedFail = $sanitizedFail.Replace($env:USERPROFILE, '<user-profile>') }
+              Set-Content -LiteralPath $artifact -Value $sanitizedFail -Encoding utf8NoBOM
+            }
+            Add-Content -LiteralPath $artifact -Value "`npreflight=FAIL`n$($_.Exception.GetType().Name)"
+            throw
+          }
+
+      - name: Record tool versions
+        if: always()
+        shell: pwsh
+        run: |
+          $rawTools = @(
+            (java --version 2>&1 | Out-String),
+            (mvn --version 2>&1 | Out-String)
+          ) -join "`n"
+          $safeTools = $rawTools.Replace($env:GITHUB_WORKSPACE, '<workspace>').Replace($env:RUNNER_TEMP, '<runner-temp>')
+          if ($env:USERPROFILE) { $safeTools = $safeTools.Replace($env:USERPROFILE, '<user-profile>') }
+          if ($env:JAVA_HOME) { $safeTools = $safeTools.Replace($env:JAVA_HOME, '<java-home>') }
+          if ($env:MAVEN_HOME) { $safeTools = $safeTools.Replace($env:MAVEN_HOME, '<maven-home>') }
+          Set-Content -LiteralPath 'backend/target/p1-verification-artifacts/windows/tool-versions.txt' -Value $safeTools -Encoding utf8NoBOM
+
+      - name: Run traversal and drive-key test independently
+        id: windows_test_traversal
+        if: steps.windows_preflight.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        working-directory: backend
+        run: |
+          & mvn --batch-mode --no-transfer-progress '-Dsurefire.reportNameSuffix=windows-traversal' '-Dtest=SecurityConfigFailClosedTest#storageAdapterRejectsPathTraversalAndDrivePrefixedKeys' test
+          exit $LASTEXITCODE
+
+      - name: Run portable-root test independently
+        id: windows_test_portable_root
+        if: steps.windows_preflight.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        working-directory: backend
+        run: |
+          & mvn --batch-mode --no-transfer-progress '-Dsurefire.reportNameSuffix=windows-portable-root' '-Dtest=SecurityConfigFailClosedTest#storageAdapterRejectsBlankRootAndResolvesPortableForwardSlashTempDir' test
+          exit $LASTEXITCODE
+
+      - name: Run complete security fail-closed test class
+        id: windows_test_security_class
+        if: steps.windows_preflight.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        working-directory: backend
+        run: |
+          & mvn --batch-mode --no-transfer-progress '-Dsurefire.reportNameSuffix=windows-security-class' '-Dtest=SecurityConfigFailClosedTest' test
+          exit $LASTEXITCODE
+
+      - name: Run targeted P1 backend regression suite
+        id: windows_test_p1_regressions
+        if: steps.windows_preflight.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        working-directory: backend
+        run: |
+          & mvn --batch-mode --no-transfer-progress '-Dsurefire.reportNameSuffix=windows-p1-regressions' '-Dtest=DatabaseStartupSafetyTest,ActuatorHealthConfigurationTest,SecurityConfigFailClosedTest,RequestCorrelationTest,OperationalMetricsTest' test
+          exit $LASTEXITCODE
+
+      - name: Sanitize reports and summarize Windows verification
+        id: windows_summary
+        if: always()
+        shell: pwsh
+        env:
+          PREFLIGHT_OUTCOME: ${{ steps.windows_preflight.outcome }}
+          TRAVERSAL_OUTCOME: ${{ steps.windows_test_traversal.outcome }}
+          PORTABLE_ROOT_OUTCOME: ${{ steps.windows_test_portable_root.outcome }}
+          SECURITY_CLASS_OUTCOME: ${{ steps.windows_test_security_class.outcome }}
+          REGRESSION_OUTCOME: ${{ steps.windows_test_p1_regressions.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reportRoot = Join-Path $env:GITHUB_WORKSPACE 'backend/target/surefire-reports'
+          $artifactRoot = Join-Path $env:GITHUB_WORKSPACE 'backend/target/p1-verification-artifacts/windows/surefire'
+          New-Item -ItemType Directory -Force -Path $artifactRoot | Out-Null
+          function Protect-Text([string]$value) {
+            if ($null -eq $value) { return '' }
+            $safe = $value
+            $safe = $safe -replace '(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+', '$1$2[REDACTED]'
+            $safe = $safe -replace '(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [REDACTED]'
+            $safe = $safe -replace '(?i)\bBasic\s+[A-Za-z0-9+/=]+', 'Basic [REDACTED]'
+            $safe = $safe -replace '(?i)jdbc:[^\s]+', 'jdbc:[REDACTED]'
+            $safe = $safe.Replace($env:GITHUB_WORKSPACE, '<workspace>')
+            $safe = $safe.Replace($env:RUNNER_TEMP, '<runner-temp>')
+            if ($env:USERPROFILE) { $safe = $safe.Replace($env:USERPROFILE, '<user-profile>') }
+            return $safe
+          }
+          $suiteDirs = @(
+            'windows-traversal',
+            'windows-portable-root',
+            'windows-security-class',
+            'windows-p1-regressions'
+          )
+          $summary = [System.Collections.Generic.List[string]]::new()
+          $summary.Add('## Windows P1 verification')
+          $summary.Add('')
+          $summary.Add("Preflight result: **$env:PREFLIGHT_OUTCOME** (Maven is gated on preflight success).")
+          $summary.Add('')
+          $summary.Add('| Test selector | Step outcome | Tests | Failures | Errors | Skipped |')
+          $summary.Add('|---|---:|---:|---:|---:|---:|')
+          $outcomes = @($env:TRAVERSAL_OUTCOME, $env:PORTABLE_ROOT_OUTCOME, $env:SECURITY_CLASS_OUTCOME, $env:REGRESSION_OUTCOME)
+          $selectors = @(
+            'SecurityConfigFailClosedTest#storageAdapterRejectsPathTraversalAndDrivePrefixedKeys',
+            'SecurityConfigFailClosedTest#storageAdapterRejectsBlankRootAndResolvesPortableForwardSlashTempDir',
+            'SecurityConfigFailClosedTest',
+            'DatabaseStartupSafetyTest,ActuatorHealthConfigurationTest,SecurityConfigFailClosedTest,RequestCorrelationTest,OperationalMetricsTest'
+          )
+          for ($i = 0; $i -lt $suiteDirs.Count; $i++) {
+            $tests = 0; $failures = 0; $errors = 0; $skipped = 0
+            $xmlFiles = @()
+            $suffix = $suiteDirs[$i]
+            $filter = "TEST-*$suffix.xml"
+            if (Test-Path -LiteralPath $reportRoot) { $xmlFiles = @(Get-ChildItem -LiteralPath $reportRoot -Filter $filter -File) }
+            if ($xmlFiles.Count -eq 0 -and $outcomes[$i] -notin @('skipped', '')) {
+              $summary.Add('- No Surefire XML report was emitted; Maven may have failed before test report generation.')
+            }
+            foreach ($file in $xmlFiles) {
+              [xml]$doc = Get-Content -LiteralPath $file.FullName -Raw
+              foreach ($node in $doc.SelectNodes('//testsuite')) {
+                $tests += [int]$node.GetAttribute('tests')
+                $failures += [int]$node.GetAttribute('failures')
+                $errors += [int]$node.GetAttribute('errors')
+                $skipped += [int]$node.GetAttribute('skipped')
+              }
+              foreach ($node in @($doc.SelectNodes('//properties | //system-out | //system-err'))) { [void]$node.ParentNode.RemoveChild($node) }
+              foreach ($node in $doc.SelectNodes('//failure | //error')) {
+                if ($node.HasAttribute('message')) { $node.SetAttribute('message', (Protect-Text $node.GetAttribute('message'))) }
+                $node.InnerText = Protect-Text $node.InnerText
+              }
+              foreach ($attribute in $doc.SelectNodes('//@*')) { $attribute.Value = Protect-Text $attribute.Value }
+              foreach ($textNode in $doc.SelectNodes('//text()[normalize-space()]')) {
+                if ($textNode.ParentNode.LocalName -notin @('failure','error')) { $textNode.Value = Protect-Text $textNode.Value }
+              }
+              $destination = Join-Path $artifactRoot $suiteDirs[$i]
+              New-Item -ItemType Directory -Force -Path $destination | Out-Null
+              $doc.Save((Join-Path $destination $file.Name))
+            }
+            $summary.Add("| $($selectors[$i]) | $($outcomes[$i]) | $tests | $failures | $errors | $skipped |")
+            foreach ($file in $xmlFiles) {
+              [xml]$doc = Get-Content -LiteralPath $file.FullName -Raw
+              foreach ($case in $doc.SelectNodes('//testcase')) {
+                $problem = $case.SelectSingleNode('./failure | ./error')
+                if ($null -ne $problem) {
+                  $caseName = Protect-Text $case.GetAttribute('name')
+                  $caseClass = Protect-Text $case.GetAttribute('classname')
+                  $problemType = $problem.LocalName
+                  $message = if ($problem.HasAttribute('message')) { Protect-Text $problem.GetAttribute('message') } else { '' }
+                  if ($message.Length -gt 240) { $message = $message.Substring(0, 240) }
+                  $summary.Add("- ${problemType}: ${caseClass}.${caseName} — $message")
+                }
+              }
+            }
+          }
+          $summaryText = $summary -join "`n"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summaryText
+          Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'backend/target/p1-verification-artifacts/windows/windows-summary.md') -Value $summaryText -Encoding utf8NoBOM
+
+      - name: Upload sanitized Windows reports and diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p1-windows-filesystem-verification
+          path: backend/target/p1-verification-artifacts/windows/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail Windows job if preflight or any verification run failed
+        if: always()
+        shell: pwsh
+        env:
+          PREFLIGHT_OUTCOME: ${{ steps.windows_preflight.outcome }}
+          TRAVERSAL_OUTCOME: ${{ steps.windows_test_traversal.outcome }}
+          PORTABLE_ROOT_OUTCOME: ${{ steps.windows_test_portable_root.outcome }}
+          SECURITY_CLASS_OUTCOME: ${{ steps.windows_test_security_class.outcome }}
+          REGRESSION_OUTCOME: ${{ steps.windows_test_p1_regressions.outcome }}
+        run: |
+          $required = @($env:PREFLIGHT_OUTCOME, $env:TRAVERSAL_OUTCOME, $env:PORTABLE_ROOT_OUTCOME, $env:SECURITY_CLASS_OUTCOME, $env:REGRESSION_OUTCOME)
+          if ($required -contains 'failure' -or $required -contains 'skipped' -or $required -contains '') {
+            Write-Error "Windows preflight or one or more required Maven runs did not succeed: $($required -join ', ')"
+            exit 1
+          }
+
+  ubuntu-m4-testcontainers:
+    name: Isolated M4 PostgreSQL Testcontainers verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=3.9.16
+          archive="$RUNNER_TEMP/apache-maven-${version}-bin.tar.gz"
+          url="https://downloads.apache.org/maven/maven-3/${version}/binaries/apache-maven-${version}-bin.tar.gz"
+          expected='831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6'
+          curl --fail --location --silent --show-error "$url" --output "$archive"
+          actual="$(sha512sum "$archive" | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Apache Maven archive SHA-512 mismatch" >&2
+            exit 1
+          fi
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "MAVEN_HOME=$RUNNER_TEMP/apache-maven-$version" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/apache-maven-$version/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/apache-maven-$version/bin/mvn" --version
+
+      - name: Confirm isolated Docker runner availability
+        id: docker_preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker info --format 'Docker server={{.ServerVersion}}'
+
+      - name: Verify M4 uses only its dynamic disposable Testcontainer
+        id: m4_container_config
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_file='backend/src/test/java/com/somnisense/advanced/M4AdminGovernanceIntegrationTest.java'
+          grep -Fq 'new PostgreSQLContainer("postgres:19.0-alpine3.23")' "$test_file"
+          grep -Fq 'postgres::getJdbcUrl' "$test_file"
+          grep -Fq 'postgres.stop()' "$test_file"
+          if grep -Eq 'withFixedExposedPort|addFixedExposedPort|withFileSystemBind|withClasspathResourceMapping' "$test_file"; then
+            echo 'Unexpected fixed host port or persistent host mount in the M4 Testcontainer configuration.' >&2
+            exit 1
+          fi
+          if grep -Eq '(127\.0\.0\.1|localhost):(5434|5435)' "$test_file"; then
+            echo 'M4 test source refers to a shared project database endpoint.' >&2
+            exit 1
+          fi
+          echo 'M4 configuration uses its dynamic JDBC URL and explicit stop hook; no fixed port or host data mount found.'
+
+      - name: Create artifact staging directory
+        shell: bash
+        run: mkdir -p backend/target/p1-verification-artifacts/ubuntu
+
+      - name: Run only M4AdminGovernanceIntegrationTest
+        id: m4_test
+        if: steps.docker_preflight.outcome == 'success' && steps.m4_container_config.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        working-directory: backend
+        run: |
+          set -o pipefail
+          mvn --batch-mode --no-transfer-progress \
+            -Dsurefire.reportNameSuffix=ubuntu-m4-testcontainers \
+            -Dtest=M4AdminGovernanceIntegrationTest test \
+            2>&1 | tee "$RUNNER_TEMP/p1-m4-maven-output.log"
+
+      - name: Sanitize M4 reports, capture container lifecycle, and summarize
+        id: m4_summary
+        if: always()
+        shell: bash
+        env:
+          DOCKER_PREFLIGHT_OUTCOME: ${{ steps.docker_preflight.outcome }}
+          M4_CONFIG_OUTCOME: ${{ steps.m4_container_config.outcome }}
+          M4_TEST_OUTCOME: ${{ steps.m4_test.outcome }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          report_root = workspace / "backend/target/surefire-reports"
+          artifact_root = workspace / "backend/target/p1-verification-artifacts/ubuntu"
+          sanitized_root = artifact_root / "surefire"
+          sanitized_root.mkdir(parents=True, exist_ok=True)
+          secret_patterns = [
+              (re.compile(r"(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+"), r"\1\2[REDACTED]"),
+              (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]"),
+              (re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]+"), "Basic [REDACTED]"),
+              (re.compile(r"(?i)jdbc:[^\s]+"), "jdbc:[REDACTED]"),
+          ]
+
+          def scrub(value: str) -> str:
+              value = value.replace(str(workspace), "<workspace>")
+              value = value.replace(os.environ["RUNNER_TEMP"], "<runner-temp>")
+              for pattern, replacement in secret_patterns:
+                  value = pattern.sub(replacement, value)
+              return value
+
+          tests = failures = errors = skipped = 0
+          failed_cases = []
+          lifecycle = []
+          lifecycle_re = re.compile(r"(?i)(creating container|container .*starting|container .*started|container .*stopping|stopping container|container .*stopped|removed container|pulling docker image|docker image .*pulled|postgres:19\.0-alpine3\.23|ryuk)")
+          for report in sorted(report_root.glob("TEST-*-ubuntu-m4-testcontainers.xml")) if report_root.exists() else []:
+              tree = ET.parse(report)
+              root = tree.getroot()
+              suites = list(root.iter("testsuite")) if root.tag == "testsuites" else [root]
+              for suite in suites:
+                  tests += int(suite.attrib.get("tests", "0"))
+                  failures += int(suite.attrib.get("failures", "0"))
+                  errors += int(suite.attrib.get("errors", "0"))
+                  skipped += int(suite.attrib.get("skipped", "0"))
+              for case in root.iter("testcase"):
+                  for kind in ("failure", "error"):
+                      node = case.find(kind)
+                      if node is not None:
+                          failed_cases.append(f"- {kind}: {scrub(case.attrib.get('classname',''))}.{scrub(case.attrib.get('name',''))}: {scrub(node.attrib.get('message',''))[:240]}")
+              for node in list(root.iter("system-out")) + list(root.iter("system-err")):
+                  text = node.text or ""
+                  lifecycle.extend(scrub(line) for line in text.splitlines() if lifecycle_re.search(line))
+              for node in list(root.iter("properties")) + list(root.iter("system-out")) + list(root.iter("system-err")):
+                  parent = next((p for p in root.iter() if node in list(p)), None)
+                  if parent is not None:
+                      parent.remove(node)
+              for element in root.iter():
+                  element.attrib.update({k: scrub(v) for k, v in element.attrib.items()})
+                  if element.text:
+                      element.text = scrub(element.text)
+                  if element.tail:
+                      element.tail = scrub(element.tail)
+              ET.indent(tree, space="  ")
+              tree.write(sanitized_root / report.name, encoding="utf-8", xml_declaration=True)
+
+          console_log = Path(os.environ["RUNNER_TEMP"]) / "p1-m4-maven-output.log"
+          if console_log.exists():
+              lifecycle.extend(scrub(line) for line in console_log.read_text(errors="replace").splitlines() if lifecycle_re.search(line))
+          unique_lifecycle = list(dict.fromkeys(lifecycle))
+          lifecycle_file = artifact_root / "testcontainers-lifecycle-sanitized.txt"
+          lifecycle_file.write_text("\n".join(unique_lifecycle) if unique_lifecycle else "No matching Testcontainers lifecycle lines were emitted to Maven or Surefire output.\n")
+          summary_lines = [
+              "## Ubuntu M4 Testcontainers verification",
+              "",
+              f"Docker preflight: **{os.environ.get('DOCKER_PREFLIGHT_OUTCOME', 'not run')}**.",
+              f"M4 container configuration guard: **{os.environ.get('M4_CONFIG_OUTCOME', 'not run')}**.",
+              f"Maven test step: **{os.environ.get('M4_TEST_OUTCOME', 'not run')}**.",
+              "",
+              "| Test class | Tests | Failures | Errors | Skipped |",
+              "|---|---:|---:|---:|---:|",
+              f"| M4AdminGovernanceIntegrationTest | {tests} | {failures} | {errors} | {skipped} |",
+              "",
+              f"Sanitized Testcontainers lifecycle lines captured: {len(unique_lifecycle)}.",
+          ]
+          has_report = report_root.exists() and any(report_root.glob("TEST-*-ubuntu-m4-testcontainers.xml"))
+          if not has_report:
+              summary_lines.append("No Surefire XML report was emitted; Maven may have failed before test report generation.")
+          summary_lines.extend(failed_cases)
+          summary = "\n".join(summary_lines) + "\n"
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(summary)
+          (artifact_root / "ubuntu-summary.md").write_text(summary)
+          PY
+
+      - name: Upload sanitized M4 reports and diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p1-ubuntu-m4-testcontainers-verification
+          path: backend/target/p1-verification-artifacts/ubuntu/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail Ubuntu job if isolation checks or M4 verification failed
+        if: always()
+        shell: bash
+        env:
+          DOCKER_PREFLIGHT_OUTCOME: ${{ steps.docker_preflight.outcome }}
+          M4_CONFIG_OUTCOME: ${{ steps.m4_container_config.outcome }}
+          M4_TEST_OUTCOME: ${{ steps.m4_test.outcome }}
+        run: |
+          if [[ "$DOCKER_PREFLIGHT_OUTCOME" != "success" || "$M4_CONFIG_OUTCOME" != "success" || "$M4_TEST_OUTCOME" != "success" ]]; then
+            echo "M4 verification was not successful: Docker=$DOCKER_PREFLIGHT_OUTCOME config=$M4_CONFIG_OUTCOME test=$M4_TEST_OUTCOME" >&2
+            exit 1
+          fi
