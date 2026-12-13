@@ -1,0 +1,103 @@
+package com.somnisense.advanced;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.somnisense.advanced.config.AppProperties;
+import com.somnisense.advanced.service.DurableInferenceQueueService;
+import com.somnisense.advanced.storage.BlobStoragePort;
+import com.somnisense.advanced.storage.LocalFilesystemBlobStorageAdapter;
+import com.somnisense.advanced.web.ApiExceptions;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.UUID;
+import java.util.concurrent.TimeoutException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.client.ResourceAccessException;
+
+class M5Stage3BDurableQueueUnitTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void stagingPathAvoidsDotStagingAndIncludesAttemptFencingAndLeaseToken() {
+        UUID tenantId = UUID.randomUUID();
+        UUID runId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UUID modelId = UUID.randomUUID();
+        UUID leaseToken = UUID.randomUUID();
+
+        var lease = new DurableInferenceQueueService.ClaimedRunLease(
+                tenantId, runId, sessionId, modelId, "worker-1", leaseToken, 3L, 2, 3, Instant.now().plusSeconds(60)
+        );
+
+        String stagingKey = lease.stagingOutputNpzKey();
+        String canonicalKey = lease.canonicalOutputNpzKey();
+
+        assertThat(stagingKey).doesNotContain(".staging");
+        assertThat(stagingKey).isEqualTo("sessions/" + sessionId + "/runs/" + runId + "/attempts/2_3_" + leaseToken + ".npz");
+        assertThat(canonicalKey).isEqualTo("sessions/" + sessionId + "/runs/" + runId + ".npz");
+    }
+
+    @Test
+    void retryClassificationDistinguishesTransientFromNonRetryableFailures() {
+        assertThat(DurableInferenceQueueService.isTransientFailure(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "INFERENCE_UNAVAILABLE", "down")))
+                .isTrue();
+        assertThat(DurableInferenceQueueService.isTransientFailure(new ResourceAccessException("conn refused")))
+                .isTrue();
+        assertThat(DurableInferenceQueueService.isTransientFailure(new TimeoutException("timed out")))
+                .isTrue();
+
+        assertThat(DurableInferenceQueueService.isTransientFailure(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.UNAUTHORIZED, "INFERENCE_AUTH_FAILED", "bad token")))
+                .isFalse();
+        assertThat(DurableInferenceQueueService.isTransientFailure(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.BAD_GATEWAY, "UPSTREAM_RESPONSE_MISMATCH", "mismatch")))
+                .isFalse();
+        assertThat(DurableInferenceQueueService.isTransientFailure(
+                new ApiExceptions.ChecksumMismatchException("bad sha")))
+                .isFalse();
+        assertThat(DurableInferenceQueueService.isTransientFailure(
+                new ApiExceptions.InvalidStreamException("corrupt audio")))
+                .isFalse();
+        assertThat(DurableInferenceQueueService.isTransientFailure(
+                new DurableInferenceQueueService.StaleWorkerLeaseException("fenced")))
+                .isFalse();
+    }
+
+    @Test
+    void promoteVerifiedBlobPromotesAtomicallyOnlyWhenChecksumMatches() throws Exception {
+        AppProperties props = new AppProperties(
+                new AppProperties.StorageProperties(tempDir.toAbsolutePath().toString(), 4096L, 4096L),
+                null, null, null
+        );
+        LocalFilesystemBlobStorageAdapter storage = new LocalFilesystemBlobStorageAdapter(props);
+        byte[] payload = "synthetic-npz-payload".getBytes(StandardCharsets.UTF_8);
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
+
+        BlobStoragePort.StagedBlob staged = storage.stageValidatedStream(
+                new ByteArrayInputStream(payload), 4096, path -> 4000
+        );
+        String stagingKey = "sessions/" + UUID.randomUUID() + "/runs/" + UUID.randomUUID() + "/attempts/1_1_" + UUID.randomUUID() + ".npz";
+        String canonicalKey = "sessions/" + UUID.randomUUID() + "/runs/" + UUID.randomUUID() + ".npz";
+        storage.commitStagedBlob(staged, stagingKey);
+
+        assertThatThrownBy(() -> storage.promoteVerifiedBlob(stagingKey, canonicalKey, "0".repeat(64)))
+                .isInstanceOf(ApiExceptions.ChecksumMismatchException.class);
+        assertThat(storage.exists(canonicalKey)).isFalse();
+        assertThat(storage.exists(stagingKey)).isTrue();
+
+        storage.promoteVerifiedBlob(stagingKey, canonicalKey, sha);
+        assertThat(storage.exists(canonicalKey)).isTrue();
+        assertThat(storage.verifySha256(canonicalKey, sha)).isTrue();
+        assertThat(storage.exists(stagingKey)).isFalse();
+    }
+}
