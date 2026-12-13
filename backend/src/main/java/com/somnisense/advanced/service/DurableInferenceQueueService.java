@@ -30,7 +30,6 @@ import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -41,6 +40,7 @@ import org.springframework.web.client.ResourceAccessException;
 public class DurableInferenceQueueService {
 
     private static final Logger log = LoggerFactory.getLogger(DurableInferenceQueueService.class);
+    private final InferenceRetryPolicy retryPolicy = new InferenceRetryPolicy();
 
     private static final List<DomainEnums.JobStatus> ACTIVE_EXECUTION_STAGES = List.of(
             DomainEnums.JobStatus.LOADING_CHECKPOINTS,
@@ -501,8 +501,21 @@ public class DurableInferenceQueueService {
     }
 
     public FailureDisposition handleRunExecutionFailure(ClaimedRunLease lease, Throwable failure) {
+        return handleRunExecutionFailure(
+                lease,
+                failure,
+                InferenceRetryPolicy.ExecutionPhase.OWNERSHIP_UNCERTAIN
+        );
+    }
+
+    public FailureDisposition handleRunExecutionFailure(
+            ClaimedRunLease lease,
+            Throwable failure,
+            InferenceRetryPolicy.ExecutionPhase executionPhase
+    ) {
         String errorCode = classifyErrorCode(failure);
-        boolean retryable = isTransientFailure(failure) && lease.attemptCount() < lease.maxAttempts();
+        InferenceRetryPolicy.FailureClass failureClass = retryPolicy.classify(failure, executionPhase);
+        boolean retryable = retryPolicy.isRetryEligible(failureClass, lease.attemptCount(), lease.maxAttempts());
 
         return DbContextHolder.runWithContext(DbExecutionContext.systemWorker(lease.tenantId()), () ->
                 writeTx.execute(status -> {
@@ -654,42 +667,6 @@ public class DurableInferenceQueueService {
                     }
                     return new RecoverySummary(untouchedUnclaimedQueued, requeuedExpiredQueued, failedCount);
                 }));
-    }
-
-    public static boolean isTransientFailure(Throwable ex) {
-        if (ex == null) {
-            return false;
-        }
-        if (ex instanceof StaleWorkerLeaseException
-                || ex instanceof GpuResourceLeaseService.StaleGpuLeaseException
-                || ex instanceof FastApiInferenceClient.InferenceReadTimeoutException
-                || ex instanceof ApiExceptions.ChecksumMismatchException
-                || ex instanceof ApiExceptions.InvalidStreamException
-                || ex instanceof ApiExceptions.InvalidRequestException
-                || ex instanceof ApiExceptions.ResourceNotFoundException
-                || ex instanceof DataAccessException
-                || ex instanceof IllegalArgumentException) {
-            return false;
-        }
-        if (ex instanceof FastApiInferenceClient.InferenceConnectException) {
-            return true;
-        }
-        if (ex instanceof ApiExceptions.InferenceNotReadyException) {
-            return true;
-        }
-        if (ex instanceof ApiExceptions.UpstreamInferenceException upstream) {
-            String code = upstream.getErrorCode() != null ? upstream.getErrorCode().toUpperCase() : "";
-            if (code.contains("AUTH") || code.contains("MISMATCH") || code.contains("INVALID") || code.contains("STALE_GPU_LEASE")) {
-                return false;
-            }
-            return upstream.getStatus().is5xxServerError();
-        }
-        if (ex instanceof ResourceAccessException
-                || ex instanceof TimeoutException
-                || ex instanceof SocketTimeoutException) {
-            return true;
-        }
-        return ex.getCause() != null && ex.getCause() != ex && isTransientFailure(ex.getCause());
     }
 
     public static String classifyErrorCode(Throwable ex) {

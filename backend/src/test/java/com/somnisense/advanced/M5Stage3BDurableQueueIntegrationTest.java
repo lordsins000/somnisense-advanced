@@ -7,6 +7,8 @@ import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.security.DbContextHolder;
 import com.somnisense.advanced.security.DbExecutionContext;
 import com.somnisense.advanced.service.DurableInferenceQueueService;
+import com.somnisense.advanced.service.FastApiInferenceClient;
+import com.somnisense.advanced.service.InferenceRetryPolicy;
 import com.somnisense.advanced.storage.BlobStoragePort;
 import com.somnisense.advanced.web.ApiExceptions;
 import java.io.ByteArrayInputStream;
@@ -35,7 +37,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -232,7 +233,8 @@ class M5Stage3BDurableQueueIntegrationTest {
         // Attempt 1 transient failure -> requeued as QUEUED
         var disp1 = queueService.handleRunExecutionFailure(
                 attempt1,
-                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "INFERENCE_UNAVAILABLE", "temp down")
+                new FastApiInferenceClient.InferenceConnectException("connection refused before dispatch"),
+                InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT
         );
         assertThat(disp1).isEqualTo(DurableInferenceQueueService.FailureDisposition.RETRY_QUEUED);
         assertThat(readRunStatus(tenant, retryRunId)).isEqualTo("QUEUED");
@@ -244,7 +246,8 @@ class M5Stage3BDurableQueueIntegrationTest {
         assertThat(attempt2.attemptCount()).isEqualTo(2);
         var disp2 = queueService.handleRunExecutionFailure(
                 attempt2,
-                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "INFERENCE_UNAVAILABLE", "still down")
+                new FastApiInferenceClient.InferenceConnectException("connection refused before dispatch"),
+                InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT
         );
         assertThat(disp2).isEqualTo(DurableInferenceQueueService.FailureDisposition.TERMINAL_FAILED);
         assertThat(readRunStatus(tenant, retryRunId)).isEqualTo("FAILED");
@@ -256,7 +259,8 @@ class M5Stage3BDurableQueueIntegrationTest {
         assertThat(nrLease.runId()).isEqualTo(nonRetryRunId);
         var dispNr = queueService.handleRunExecutionFailure(
                 nrLease,
-                new ApiExceptions.ChecksumMismatchException("bad artifact")
+                new ApiExceptions.ChecksumMismatchException("bad artifact"),
+                InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED
         );
         assertThat(dispNr).isEqualTo(DurableInferenceQueueService.FailureDisposition.TERMINAL_FAILED);
         assertThat(readRunStatus(tenant, nonRetryRunId)).isEqualTo("FAILED");

@@ -721,6 +721,9 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
         org.slf4j.MDC.put(RequestCorrelation.MDC_KEY, attemptCorrelationId);
         AtomicReference<DurableInferenceQueueService.ClaimedRunLease> leaseRef = new AtomicReference<>(initialLease);
         AtomicReference<GpuResourceLeaseService.GpuLeaseHandle> gpuLeaseRef = new AtomicReference<>(preAcquiredGpuLease);
+        AtomicReference<InferenceRetryPolicy.ExecutionPhase> executionPhase = new AtomicReference<>(
+                InferenceRetryPolicy.ExecutionPhase.BEFORE_DISPATCH
+        );
         AtomicBoolean leaseLost = new AtomicBoolean(false);
         AtomicBoolean retainGpuLeaseOnTimeout = new AtomicBoolean(false);
         String stagingOutputNpzUri = initialLease.stagingOutputNpzKey();
@@ -802,6 +805,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 long inferenceStarted = System.nanoTime();
                 if (operationalMetrics != null) operationalMetrics.gpuActive(true);
                 try {
+                    executionPhase.set(InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT);
                     resp = acquiredGpuLease != null
                             ? fastApiClient.inferWithGpuLease(
                                     inferRequest,
@@ -809,6 +813,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                                     acquiredGpuLease.fencingGeneration()
                             )
                             : fastApiClient.infer(inferRequest);
+                    executionPhase.set(InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED);
                     if (operationalMetrics != null) operationalMetrics.inference(Duration.ofNanos(System.nanoTime() - inferenceStarted), true);
                 } catch (RuntimeException ex) {
                     if (operationalMetrics != null) operationalMetrics.inference(Duration.ofNanos(System.nanoTime() - inferenceStarted), false);
@@ -904,7 +909,10 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 return false;
             }
             try {
-                return durableQueueService.handleRunExecutionFailure(leaseRef.get(), ex)
+                InferenceRetryPolicy.ExecutionPhase phase = leaseLost.get()
+                        ? InferenceRetryPolicy.ExecutionPhase.OWNERSHIP_UNCERTAIN
+                        : executionPhase.get();
+                return durableQueueService.handleRunExecutionFailure(leaseRef.get(), ex, phase)
                         == DurableInferenceQueueService.FailureDisposition.RETRY_QUEUED;
             } catch (DurableInferenceQueueService.StaleWorkerLeaseException staleEx) {
                 TelemetryLog.warn(log, "WORKER_FAILURE_SUPPRESSED", "fenced", "STALE_WORKER_LEASE");

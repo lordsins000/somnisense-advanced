@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.somnisense.advanced.config.AppProperties;
 import com.somnisense.advanced.service.DurableInferenceQueueService;
+import com.somnisense.advanced.service.FastApiInferenceClient;
+import com.somnisense.advanced.service.InferenceRetryPolicy;
 import com.somnisense.advanced.storage.BlobStoragePort;
 import com.somnisense.advanced.storage.LocalFilesystemBlobStorageAdapter;
 import com.somnisense.advanced.web.ApiExceptions;
@@ -15,11 +17,9 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.UUID;
-import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpStatus;
-import org.springframework.web.client.ResourceAccessException;
 
 class M5Stage3BDurableQueueUnitTest {
 
@@ -48,29 +48,38 @@ class M5Stage3BDurableQueueUnitTest {
 
     @Test
     void retryClassificationDistinguishesTransientFromNonRetryableFailures() {
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "INFERENCE_UNAVAILABLE", "down")))
-                .isTrue();
-        assertThat(DurableInferenceQueueService.isTransientFailure(new ResourceAccessException("conn refused")))
-                .isTrue();
-        assertThat(DurableInferenceQueueService.isTransientFailure(new TimeoutException("timed out")))
-                .isTrue();
+        InferenceRetryPolicy policy = new InferenceRetryPolicy(java.time.Clock.systemUTC(), bound -> 0L);
+        assertThat(policy.classify(new FastApiInferenceClient.InferenceConnectException("connect refused"),
+                InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.TRANSIENT);
+        assertThat(policy.classify(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "INFERENCE_UNAVAILABLE", "down"),
+                InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.AMBIGUOUS);
+        assertThat(policy.classify(new org.springframework.web.client.ResourceAccessException("transport"),
+                InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.AMBIGUOUS);
+        assertThat(policy.classify(new java.util.concurrent.TimeoutException("timed out"),
+                InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.AMBIGUOUS);
 
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new ApiExceptions.UpstreamInferenceException(HttpStatus.UNAUTHORIZED, "INFERENCE_AUTH_FAILED", "bad token")))
-                .isFalse();
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new ApiExceptions.UpstreamInferenceException(HttpStatus.BAD_GATEWAY, "UPSTREAM_RESPONSE_MISMATCH", "mismatch")))
-                .isFalse();
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new ApiExceptions.ChecksumMismatchException("bad sha")))
-                .isFalse();
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new ApiExceptions.InvalidStreamException("corrupt audio")))
-                .isFalse();
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new DurableInferenceQueueService.StaleWorkerLeaseException("fenced")))
-                .isFalse();
+        assertThat(policy.classify(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.BAD_GATEWAY, "INFERENCE_AUTH_FAILED", "bad token"),
+                InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.PERMANENT);
+        assertThat(policy.classify(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.BAD_GATEWAY, "UPSTREAM_RESPONSE_MISMATCH", "mismatch"),
+                InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.PERMANENT);
+        assertThat(policy.classify(new ApiExceptions.ChecksumMismatchException("bad sha"),
+                InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.PERMANENT);
+        assertThat(policy.classify(new ApiExceptions.InvalidStreamException("corrupt audio"),
+                InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.PERMANENT);
+        assertThat(policy.classify(new DurableInferenceQueueService.StaleWorkerLeaseException("fenced"),
+                InferenceRetryPolicy.ExecutionPhase.OWNERSHIP_UNCERTAIN))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.PERMANENT);
     }
 
     @Test
