@@ -407,16 +407,25 @@ class P2QcStage2QualificationTest {
         }
         assertThat(nullTokenSqlState).isEqualTo("42501"); // V13 worker trigger forbids clearing active ownership first
 
-        // 2. Even under RECOVERY/ADMIN, chk_prediction_runs_lease_window rejects lease_expires_at != NULL without worker_lease_token (23514)
+        // 2. Even under admin context bypassing worker trigger, chk_prediction_runs_lease_window rejects lease_expires_at != NULL without worker_lease_token (23514)
         String checkConstraintSqlState = null;
-        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), MIG_USER, MIG_PASS);
-             PreparedStatement upd = conn.prepareStatement(
-                     "UPDATE public.prediction_runs SET worker_lease_token = NULL, worker_id = NULL, "
-                             + "lease_expires_at = pg_catalog.clock_timestamp() + interval '15 seconds' WHERE run_id = ?")) {
-            upd.setObject(1, seeded.runId());
-            upd.executeUpdate();
-        } catch (SQLException ex) {
-            checkConstraintSqlState = ex.getSQLState();
+        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), APP_USER, APP_PASS)) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT pg_catalog.set_config('somnisense.tenant_id', ?, true), "
+                            + "pg_catalog.set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                ps.setString(1, seeded.tenantId().toString());
+                ps.executeQuery();
+            }
+            try (PreparedStatement upd = conn.prepareStatement(
+                    "UPDATE public.prediction_runs SET worker_lease_token = NULL, worker_id = NULL, "
+                            + "lease_expires_at = pg_catalog.clock_timestamp() + interval '15 seconds' WHERE run_id = ?")) {
+                upd.setObject(1, seeded.runId());
+                upd.executeUpdate();
+            } catch (SQLException ex) {
+                checkConstraintSqlState = ex.getSQLState();
+            }
+            conn.rollback();
         }
         assertThat(checkConstraintSqlState).isEqualTo("23514");
 

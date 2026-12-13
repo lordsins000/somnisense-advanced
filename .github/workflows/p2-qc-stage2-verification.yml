@@ -216,7 +216,7 @@ jobs:
           $version = '3.9.16'
           $archive = Join-Path $env:RUNNER_TEMP "apache-maven-$version-bin.zip"
           $url = "https://downloads.apache.org/maven/maven-3/$version/binaries/apache-maven-$version-bin.zip"
-          $expected = 'd59017f1a46a496f820b706fc0f114b34b0499c4d840147f941c77f0c7d3c6fb95452e91f104b1fd0d0f3a9fc3d2db45c7b2016c17ef03fa1ef00ebcb788be12'
+          $expected = 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3'
           Invoke-WebRequest -Uri $url -OutFile $archive
           $actual = (Get-FileHash -Path $archive -Algorithm SHA512).Hash.ToLowerInvariant()
           if ($actual -ne $expected) {
