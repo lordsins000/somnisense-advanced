@@ -15,8 +15,6 @@ jobs:
     name: Windows filesystem and P1 regressions
     runs-on: windows-latest
     timeout-minutes: 60
-    env:
-      JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=${{ runner.temp }}
     steps:
       - name: Checkout source without persisted credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,6 +43,7 @@ jobs:
           $mavenHome = Join-Path $env:RUNNER_TEMP "apache-maven-$version"
           Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $mavenHome 'bin')
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "MAVEN_HOME=$mavenHome"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$($env:RUNNER_TEMP)"
           & (Join-Path $mavenHome 'bin\mvn.cmd') --version
 
       - name: Create artifact staging directory
