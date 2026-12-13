@@ -1,0 +1,185 @@
+name: P2-QC Stage 1 Qualification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p2-qc-stage1-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-postgresql-qualification:
+    name: PostgreSQL 19 V1-V13 and artifact failure injection
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=3.9.16
+          archive="$RUNNER_TEMP/apache-maven-${version}-bin.tar.gz"
+          url="https://downloads.apache.org/maven/maven-3/${version}/binaries/apache-maven-${version}-bin.tar.gz"
+          expected='831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6'
+          curl --fail --location --silent --show-error "$url" --output "$archive"
+          actual="$(sha512sum "$archive" | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo 'Apache Maven archive SHA-512 mismatch' >&2
+            exit 1
+          fi
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          maven_home="$RUNNER_TEMP/apache-maven-$version"
+          echo "MAVEN_HOME=$maven_home" >> "$GITHUB_ENV"
+          echo "$maven_home/bin" >> "$GITHUB_PATH"
+          "$maven_home/bin/mvn" --version
+
+      - name: Run isolated PostgreSQL 19 qualification
+        id: qualification
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          mvn --batch-mode --no-transfer-progress \
+            '-Dsurefire.reportNameSuffix=p2qc-stage1' \
+            '-Dtest=P2QcStage1QualificationTest' \
+            -f backend/pom.xml test 2>&1 | tee "$RUNNER_TEMP/p2qc-stage1-mvn.log"
+
+      - name: Sanitize Surefire evidence, logs, lifecycle, and summarize results
+        id: summarize
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.qualification.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p backend/target/p2-qc-stage1-artifacts/surefire
+          {
+            java --version 2>&1
+            echo ""
+            mvn --version 2>&1
+          } | python -c '
+          import os, sys
+          s = sys.stdin.read()
+          for k, r in [("GITHUB_WORKSPACE", "<workspace>"), ("RUNNER_TEMP", "<runner-temp>"), ("HOME", "<home>"), ("JAVA_HOME", "<java-home>"), ("MAVEN_HOME", "<maven-home>")]:
+              v = os.environ.get(k, "")
+              if v:
+                  s = s.replace(v, r)
+          print(s, end="")
+          ' > backend/target/p2-qc-stage1-artifacts/tool-versions.txt
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+
+          root = Path('backend/target/surefire-reports')
+          dest = Path('backend/target/p2-qc-stage1-artifacts/surefire')
+          artifact_root = Path('backend/target/p2-qc-stage1-artifacts')
+          dest.mkdir(parents=True, exist_ok=True)
+          files = sorted(root.glob('TEST-*-p2qc-stage1.xml')) if root.exists() else []
+          patterns = [
+              (re.compile(r'(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+'), r'\1\2[REDACTED]'),
+              (re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*'), 'Bearer [REDACTED]'),
+              (re.compile(r'(?i)jdbc:[^\s]+'), 'jdbc:[REDACTED]'),
+          ]
+          def scrub(value):
+              for key, replacement in [('GITHUB_WORKSPACE','<workspace>'), ('RUNNER_TEMP','<runner-temp>'), ('HOME','<home>'), ('JAVA_HOME','<java-home>'), ('MAVEN_HOME','<maven-home>')]:
+                  value = value.replace(os.environ.get(key, '\0'), replacement) if os.environ.get(key) else value
+              for pattern, replacement in patterns:
+                  value = pattern.sub(replacement, value)
+              return value
+
+          lifecycle_re = re.compile(r'(?i)(creating container|container .*starting|container .*started|container .*stopping|stopping container|container .*stopped|removed container|pulling docker image|docker image .*pulled|postgres:19\.0-alpine3\.23|ryuk|Flyway|HikariPool|P2QcStage1QualificationTest|p2qc)')
+          mvn_log = Path(os.environ['RUNNER_TEMP']) / 'p2qc-stage1-mvn.log'
+          compile_status = 'UNKNOWN'
+          lifecycle_lines = []
+          if mvn_log.exists():
+              raw_log = mvn_log.read_text(errors='replace')
+              if 'Compilation failure' in raw_log or 'Fatal error compiling' in raw_log:
+                  compile_status = 'FAILED'
+              elif re.search(r'surefire:.*:test', raw_log):
+                  compile_status = 'PASS'
+              kept = []
+              for line in raw_log.splitlines():
+                  if line.startswith(('Downloading from ', 'Downloaded from ')):
+                      continue
+                  clean = scrub(line)
+                  kept.append(clean)
+                  if lifecycle_re.search(line):
+                      lifecycle_lines.append(clean)
+              (artifact_root / 'p2qc-stage1-compile-and-test.txt').write_text('\n'.join(kept) + '\n', encoding='utf-8')
+
+          total = failures = errors = skipped = 0
+          rows = []
+          for file in files:
+              tree = ET.parse(file)
+              suite_nodes = list(tree.getroot().iter('testsuite')) if tree.getroot().tag == 'testsuites' else [tree.getroot()]
+              for suite in suite_nodes:
+                  t = int(suite.attrib.get('tests', '0')); f = int(suite.attrib.get('failures', '0'))
+                  e = int(suite.attrib.get('errors', '0')); s = int(suite.attrib.get('skipped', '0'))
+                  total += t; failures += f; errors += e; skipped += s
+                  rows.append(f"| {suite.attrib.get('name', file.name)} | {t} | {t-f-e-s} | {f} | {e} | {s} |")
+              for node in list(tree.getroot().iter('system-out')) + list(tree.getroot().iter('system-err')):
+                  lifecycle_lines.extend(scrub(l) for l in (node.text or '').splitlines() if lifecycle_re.search(l))
+              for node in list(tree.getroot().iter('properties')) + list(tree.getroot().iter('system-out')) + list(tree.getroot().iter('system-err')):
+                  parent = next((p for p in tree.getroot().iter() if node in list(p)), None)
+                  if parent is not None: parent.remove(node)
+              for node in tree.getroot().iter():
+                  node.attrib.update({k: scrub(v) for k, v in node.attrib.items()})
+                  if node.text: node.text = scrub(node.text)
+                  if node.tail: node.tail = scrub(node.tail)
+              ET.indent(tree, space='  ')
+              tree.write(dest / file.name, encoding='utf-8', xml_declaration=True)
+
+          unique_lifecycle = list(dict.fromkeys(lifecycle_lines))
+          (artifact_root / 'testcontainers-lifecycle-sanitized.txt').write_text('\n'.join(unique_lifecycle) + '\n', encoding='utf-8')
+          passed = total - failures - errors - skipped
+          summary = [
+              '## P2-QC Stage 1 isolated qualification', '',
+              f"Maven outcome: **{os.environ.get('TEST_OUTCOME', 'unknown')}** | Compilation: **{compile_status}** | Sanitized Surefire report count: **{len(files)}** | Lifecycle lines: **{len(unique_lifecycle)}**", '',
+              '| Test suite | Tests | Passed | Failures | Errors | Skipped |', '|---|---:|---:|---:|---:|---:|',
+              *rows, f'| **Total** | **{total}** | **{passed}** | **{failures}** | **{errors}** | **{skipped}** |'
+          ]
+          if not files: summary.extend(['', 'ERROR: No Surefire XML reports were emitted.'])
+          text = '\n'.join(summary) + '\n'
+          Path('backend/target/p2-qc-stage1-artifacts/summary.md').write_text(text, encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream: stream.write(text)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
+              stream.write(f'P2QC_XML_COUNT={len(files)}\nP2QC_TESTS={total}\nP2QC_PROBLEMS={failures+errors+skipped}\n')
+          PY
+
+      - name: Upload sanitized qualification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p2-qc-stage1-qualification
+          path: backend/target/p2-qc-stage1-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Require qualification tests to pass
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.qualification.outcome }}
+        run: |
+          if [[ "$TEST_OUTCOME" != 'success' || "$P2QC_XML_COUNT" -lt 1 || "$P2QC_TESTS" -ne 7 || "$P2QC_PROBLEMS" -ne 0 ]]; then
+            echo "P2-QC Stage 1 qualification failed: outcome=$TEST_OUTCOME reports=$P2QC_XML_COUNT tests=$P2QC_TESTS problems=$P2QC_PROBLEMS" >&2
+            exit 1
+          fi
