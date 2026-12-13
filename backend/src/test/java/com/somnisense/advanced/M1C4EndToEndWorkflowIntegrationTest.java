@@ -353,7 +353,11 @@ class M1C4EndToEndWorkflowIntegrationTest {
                 .andExpect(jsonPath("$.nPoints").value(20));
 
         // Corrupt output .npz artifact -> timeline endpoint MUST fail closed with STORAGE_CHECKSUM_MISMATCH
-        Path npzPath = tempStorageRoot.resolve("sessions").resolve(sidClean).resolve("runs").resolve(runId + ".npz");
+        String outputNpzKey = runRepository.findById(UUID.fromString(runId))
+                .orElseThrow()
+                .getOutputNpzKey();
+        assertThat(outputNpzKey).isNotBlank();
+        Path npzPath = tempStorageRoot.resolve(outputNpzKey);
         byte[] npzBytes = Files.readAllBytes(npzPath);
         npzBytes[npzBytes.length - 1] ^= 0x33;
         Files.write(npzPath, npzBytes);

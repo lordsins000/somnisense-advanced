@@ -118,7 +118,8 @@ class ArtifactReconciliationDryRunQualificationTest {
             if (s.length == 4 && s[0].equals("sessions") && s[2].equals("streams")) return uuid(s[1]);
             if (s.length == 4 && s[0].equals("sessions") && s[2].equals("runs") && s[3].endsWith(".npz"))
                 return uuid(s[1]) && uuid(s[3].substring(0, s[3].length() - 4));
-            if (s.length == 6 && s[0].equals("sessions") && s[2].equals("runs") && s[4].equals("attempts"))
+            if (s.length == 6 && s[0].equals("sessions") && s[2].equals("runs")
+                    && (s[4].equals("attempts") || s[4].equals("published")))
                 return uuid(s[1]) && uuid(s[3]) && s[5].endsWith(".npz");
             return false;
         }
@@ -276,6 +277,27 @@ class ArtifactReconciliationDryRunQualificationTest {
         });
         entries.sort(String::compareTo);
         return List.copyOf(entries);
+    }
+
+    @Test void resolvesImmutableAttemptPublishedArtifactAndLeavesAbortedOrphansReadOnly() throws Exception {
+        Instant now = Instant.parse("2026-12-12T12:00:00Z"), old = now.minus(Duration.ofDays(10));
+        UUID sessionId = UUID.randomUUID(), runId = UUID.randomUUID();
+        String abortedAttemptPublished = "sessions/" + sessionId + "/runs/" + runId + "/published/1_1_" + UUID.randomUUID() + ".npz";
+        String committedPublished = "sessions/" + sessionId + "/runs/" + runId + "/published/2_2_" + UUID.randomUUID() + ".npz";
+        Path abortedPath = put(abortedAttemptPublished, "aborted-post-promotion-bytes", old);
+        Path committedPath = put(committedPublished, "committed-attempt2-bytes", old);
+
+        RefSnapshot db = new RefSnapshot(true, Map.of(committedPublished, new Ref(Harness.digest(committedPath), false)), Set.of());
+        Harness h = new Harness();
+        Report baseline = h.scan(temp.resolve("fixture-root"), now, () -> db, null);
+        assertThat(baseline.item(committedPublished).classification()).isEqualTo(Classification.REFERENCED);
+        assertThat(baseline.item(abortedAttemptPublished).classification()).isEqualTo(Classification.AMBIGUOUS);
+
+        Report after24h = h.scan(temp.resolve("fixture-root"), now.plus(Duration.ofHours(24)), () -> db, baseline);
+        assertThat(after24h.item(committedPublished).classification()).isEqualTo(Classification.REFERENCED);
+        assertThat(after24h.item(abortedAttemptPublished).classification()).isEqualTo(Classification.UNREFERENCED);
+        assertThat(Files.exists(abortedPath)).isTrue();
+        assertThat(Files.exists(committedPath)).isTrue();
     }
 
     private static String streamKey(UUID sid, String middle, String leaf) { return "sessions/" + sid + "/" + middle + "/" + leaf; }

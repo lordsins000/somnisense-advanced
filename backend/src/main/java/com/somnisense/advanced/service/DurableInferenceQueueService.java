@@ -69,7 +69,9 @@ public class DurableInferenceQueueService {
         }
 
         public String canonicalOutputNpzKey() {
-            return "sessions/" + sessionId + "/runs/" + runId + ".npz";
+            return "sessions/" + sessionId
+                    + "/runs/" + runId
+                    + "/published/" + attemptCount + "_" + fencingGeneration + "_" + workerLeaseToken + ".npz";
         }
     }
 
@@ -414,6 +416,10 @@ public class DurableInferenceQueueService {
                 && terminalStatus != DomainEnums.JobStatus.ABSTAINED_FULL) {
             throw new IllegalArgumentException("terminalStatus must be COMPLETED or ABSTAINED_FULL.");
         }
+        if (canonicalOutputNpzKey == null || !canonicalOutputNpzKey.equals(lease.canonicalOutputNpzKey())
+                || canonicalOutputNpzKey.equals(stagingOutputNpzKey)) {
+            throw new IllegalArgumentException("canonicalOutputNpzKey must match immutable attempt-specific lease key.");
+        }
 
         DbContextHolder.runWithContextVoid(DbExecutionContext.systemWorker(lease.tenantId()), () ->
                 writeTx.executeWithoutResult(status -> {
@@ -453,6 +459,10 @@ public class DurableInferenceQueueService {
                         blobStorage.deleteCommittedBlob(stagingOutputNpzKey);
                         auditService.record(null, "RUN_ABORTED_INELIGIBLE_SESSION", "run:" + lease.runId(), DomainEnums.AuditOutcome.DENY);
                         return;
+                    }
+                    if (run.getOutputNpzKey() != null || blobStorage.exists(canonicalOutputNpzKey)) {
+                        throw new ApiExceptions.StorageFailureException(
+                                "Immutable canonical output artifact already exists for this run or attempt.");
                     }
 
                     blobStorage.promoteVerifiedBlob(stagingOutputNpzKey, canonicalOutputNpzKey, expectedArtifactSha256Hex);

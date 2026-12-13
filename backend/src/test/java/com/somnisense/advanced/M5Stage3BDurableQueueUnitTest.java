@@ -43,7 +43,16 @@ class M5Stage3BDurableQueueUnitTest {
 
         assertThat(stagingKey).doesNotContain(".staging");
         assertThat(stagingKey).isEqualTo("sessions/" + sessionId + "/runs/" + runId + "/attempts/2_3_" + leaseToken + ".npz");
-        assertThat(canonicalKey).isEqualTo("sessions/" + sessionId + "/runs/" + runId + ".npz");
+        assertThat(canonicalKey).isEqualTo("sessions/" + sessionId + "/runs/" + runId + "/published/2_3_" + leaseToken + ".npz");
+        assertThat(canonicalKey).isNotEqualTo(stagingKey);
+
+        UUID nextToken = UUID.randomUUID();
+        var nextAttemptLease = new DurableInferenceQueueService.ClaimedRunLease(
+                tenantId, runId, sessionId, modelId, "worker-2", nextToken, 4L, 3, 3, Instant.now().plusSeconds(60)
+        );
+        assertThat(nextAttemptLease.canonicalOutputNpzKey())
+                .isEqualTo("sessions/" + sessionId + "/runs/" + runId + "/published/3_4_" + nextToken + ".npz")
+                .isNotEqualTo(canonicalKey);
     }
 
     @Test
