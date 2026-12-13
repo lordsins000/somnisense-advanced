@@ -32,6 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -61,6 +62,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class P2QcStage1QualificationTest {
 
     private static final UUID ADMIN_USER_ID = UUID.randomUUID();
+    private static final AtomicInteger PATIENT_SEQUENCE = new AtomicInteger(50000);
     private static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:19.0-alpine3.23")
             .withDatabaseName("p2qc_qualification")
             .withUsername("p2qc_admin")
@@ -180,6 +182,11 @@ class P2QcStage1QualificationTest {
             assertThat(claims.getFirst().runId()).isEqualTo(runId);
             assertThat(claims.getFirst().attemptCount()).isEqualTo(2);
             assertThat(claims.getFirst().fencingGeneration()).isEqualTo(first.fencingGeneration() + 1);
+            System.out.println("P2QC_OBS test=v13LeaseExpiry state=" + readRunState(tenant, runId)
+                    + " attemptCount=" + readAttemptCount(tenant, runId)
+                    + " renewedExpiryAfterInitial=" + renewed.leaseExpiresAt().isAfter(first.leaseExpiresAt())
+                    + " recoveredExpiredQueued=" + recovered.requeuedExpiredQueued()
+                    + " finalGeneration=" + claims.getFirst().fencingGeneration());
         } finally {
             start.countDown();
             pool.shutdownNow();
@@ -203,6 +210,9 @@ class P2QcStage1QualificationTest {
         assertThat(readBlob(lease.canonicalOutputNpzKey(), sha256(oldBytes))).containsExactly(oldBytes);
         assertThat(readBlob(lease.stagingOutputNpzKey(), sha256(stagedBytes))).containsExactly(stagedBytes);
         assertThat(readRunState(tenant, runId)).isEqualTo("POSTPROCESSING");
+        System.out.println("P2QC_OBS test=failedPromotionBeforeCanonicalMove state=" + readRunState(tenant, runId)
+                + " canonicalBytes=" + oldBytes.length + " canonicalSha256=" + sha256(oldBytes)
+                + " stagingBytes=" + stagedBytes.length + " stagingSha256=" + sha256(stagedBytes));
     }
 
     @Test
@@ -222,6 +232,9 @@ class P2QcStage1QualificationTest {
         assertThat(readRunState(tenant, runId)).isEqualTo("POSTPROCESSING");
         assertThat(readBlob(lease.canonicalOutputNpzKey(), sha256(newBytes))).containsExactly(newBytes);
         assertThat(filesystem.exists(lease.stagingOutputNpzKey())).isFalse();
+        System.out.println("P2QC_OBS test=exceptionImmediatelyAfterPromotion state=" + readRunState(tenant, runId)
+                + " canonicalBytes=" + newBytes.length + " canonicalSha256=" + sha256(newBytes)
+                + " replacedOldSha256=" + sha256(oldBytes) + " stagingExists=" + filesystem.exists(lease.stagingOutputNpzKey()));
     }
 
     @Test
@@ -240,6 +253,8 @@ class P2QcStage1QualificationTest {
         }
         assertThat(readRunState(tenant, runId)).isEqualTo("POSTPROCESSING");
         assertThat(readBlob(lease.canonicalOutputNpzKey(), sha256(payload))).containsExactly(payload);
+        System.out.println("P2QC_OBS test=databaseFlushFailureAfterPromotion state=" + readRunState(tenant, runId)
+                + " canonicalBytes=" + payload.length + " canonicalSha256=" + sha256(payload));
     }
 
     @Test
@@ -258,6 +273,8 @@ class P2QcStage1QualificationTest {
         }
         assertThat(readRunState(tenant, runId)).isEqualTo("POSTPROCESSING");
         assertThat(readBlob(lease.canonicalOutputNpzKey(), sha256(payload))).containsExactly(payload);
+        System.out.println("P2QC_OBS test=deferredCommitFailureAfterPromotion state=" + readRunState(tenant, runId)
+                + " canonicalBytes=" + payload.length + " canonicalSha256=" + sha256(payload));
     }
 
     @Test
@@ -288,6 +305,9 @@ class P2QcStage1QualificationTest {
         assertThatThrownBy(() -> publish(currentLease, sha256(payload)))
                 .isInstanceOf(DurableInferenceQueueService.StaleWorkerLeaseException.class);
         assertThat(readBlob(currentLease.canonicalOutputNpzKey(), sha256(payload))).containsExactly(payload);
+        System.out.println("P2QC_OBS test=staleWorkerCannotPublishAndRepeatedRecovery state=" + readRunState(tenant, runId)
+                + " attemptCount=" + readAttemptCount(tenant, runId)
+                + " canonicalBytes=" + payload.length + " canonicalSha256=" + sha256(payload));
     }
 
     @Test
@@ -308,6 +328,10 @@ class P2QcStage1QualificationTest {
         assertThat(filesystem.exists(lease.stagingOutputNpzKey())).isFalse();
         assertThat(readRunState(tenant, runId)).isEqualTo("COMPLETED");
         assertThat(readBlob(lease.canonicalOutputNpzKey(), sha256(payload))).containsExactly(payload);
+        System.out.println("P2QC_OBS test=simulatedLostResponseAfterCommit state=" + readRunState(tenant, runId)
+                + " attemptCount=" + readAttemptCount(tenant, runId)
+                + " canonicalBytes=" + payload.length + " canonicalSha256=" + sha256(payload)
+                + " stagingExists=" + filesystem.exists(lease.stagingOutputNpzKey()));
     }
 
     private DurableInferenceQueueService.ClaimedRunLease prepareForPublication(UUID tenant, UUID runId) {
@@ -346,7 +370,7 @@ class P2QcStage1QualificationTest {
                             tenant, "p2qc-" + tenant.toString().substring(0, 8), "P2QC qualification tenant");
                     UUID patient = UUID.randomUUID();
                     jdbcTemplate.update("INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'APSAA_V2', ?)",
-                            patient, "P2QC_SYNTHETIC_" + patient.toString().substring(0, 8), tenant);
+                            patient, "ADV_PQC_" + PATIENT_SEQUENCE.incrementAndGet(), tenant);
                     UUID session = UUID.randomUUID();
                     jdbcTemplate.update("INSERT INTO public.recording_sessions (session_id, patient_id, tenant_id, owner_subject, duration_seconds, lifecycle_status, sync_contract, sync_slope, sync_intercept_s) "
                                     + "VALUES (?, ?, ?, 'p2qc-test-owner', 600.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0)",
@@ -402,8 +426,9 @@ class P2QcStage1QualificationTest {
                 () -> tx.execute(status -> jdbcTemplate.queryForObject("SELECT attempt_count FROM public.prediction_runs WHERE run_id = ?", Integer.class, run)));
     }
 
-    private void expireLease(UUID tenant, UUID run) {
-        runAsAdmin(tenant, () -> jdbcTemplate.update("UPDATE public.prediction_runs SET lease_expires_at = pg_catalog.clock_timestamp() - interval '1 second' WHERE run_id = ?", run));
+    private void expireLease(UUID tenant, UUID run) throws InterruptedException {
+        runAsAdmin(tenant, () -> jdbcTemplate.update("UPDATE public.prediction_runs SET lease_expires_at = claimed_at WHERE run_id = ?", run));
+        awaitDatabaseExpiry(tenant, run);
     }
 
     private void awaitDatabaseExpiry(UUID tenant, UUID run) throws InterruptedException {
