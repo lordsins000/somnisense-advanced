@@ -1,6 +1,6 @@
 # P2 Queue Durability Implementation and Acceptance Plan
 
-**Status:** P1 is formally `CLOSED`. The P2-QA policy baseline is approved. P2-QB is **COMPLETE (`PASS`)** following clean GitHub Actions verification ([`Run 49130157795`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49130157795), commit `2e8c275865e7bb2e938e9c5088b76efd206003ee`, `41/41` Windows + `41/41` Ubuntu). P2-QC and P2-QD implementation remain unauthorized.  
+**Status:** P1 is formally `CLOSED`. The P2-QA policy baseline is approved. P2-QB is **COMPLETE (`PASS`)** following clean GitHub Actions verification ([`Run 49130157795`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49130157795), commit `2e8c275865e7bb2e938e9c5088b76efd206003ee`, `41/41` Windows + `41/41` Ubuntu). P2-QC Stage 1 qualification is authorized but currently blocked from execution; P2-QC production implementation and P2-QD remain unauthorized. See `P2_QC_STAGE1_QUALIFICATION_REPORT.md`.  
 **Compatibility boundary:** preserve M1–M6 accepted behavior, `BlobStoragePort`, V1–V13, queue API contracts, tenant RLS, and GPU fencing. Canonical PostgreSQL remains V12 at `:5434`; ordinary M5/M6 runtime uses isolated `:5435` with Flyway disabled. No migration is assumed in scope.
 
 ## Evidence baseline (verified source behavior)
@@ -42,7 +42,7 @@ The P0 `NEW-6` and `NEW-7` entries are confirmed implementation risks, not evide
 5. **P2-E isolated integration/failure injection:** ephemeral Testcontainers PostgreSQL initialized by existing V1–V13; inject DB outages, process/worker termination, delayed responses and lease expiry. Never use either shared project DB.
 6. **P2-F regression/acceptance review:** run queue, GPU, storage, M4, security/tenant and P1 gate checks; independent review before closure.
 
-P1 is formally closed and its verification is satisfied as an entry dependency. P2-QA is approved and P2-QB is the current implementation scope; this plan does not authorize P2-QC or P2-QD. V1–V13 remain frozen; canonical V12 `:5434` must never be targeted by tests.
+P1 is formally closed and its verification is satisfied as an entry dependency. P2-QA is approved, P2-QB is complete, and P2-QC Stage 1 qualification is authorized. This plan does not authorize P2-QC production implementation or P2-QD. V1–V13 remain frozen; canonical V12 `:5434` must never be targeted by tests.
 
 ## P2-QB implementation and verification status
 
@@ -54,7 +54,7 @@ P1 is formally closed and its verification is satisfied as an entry dependency. 
   - `InferenceRetryPolicyTest`: `34/34` PASS (`0` failures/errors/skipped) on both Windows and Ubuntu.
   - **Total:** **`41/41` PASS on `windows-latest` and `41/41` PASS on `ubuntu-latest`**. Sanitized artifacts and Surefire XMLs are archived at `backend/target/p2-qb-artifacts-49130157795/`.
 - *(Historical workstation note — superseded by CI `Run 49130157795`: earlier offline local Maven attempts hit Windows `AccessDeniedException` closing `jul-to-slf4j-2.0.20.jar` in `<user-profile>\.m2\repository`; cache left untouched.)*
-- **P2-QB Status:** **COMPLETE (`PASS`)**. Remaining prerequisites before P2-QC implementation: (1) decide V13 `lease_expires_at` reuse vs immediate retry under V13 (no V14), (2) select & qualify P0 `NEW-5` canonical publication consistency protocol, (3) finalize ambiguous-execution GPU expiry & startup-recovery contracts, and (4) run `M5Stage3BDurableQueueIntegrationTest` in isolated Testcontainers CI under Project-Lead P2-QC authorization.
+- **P2-QB Status:** **COMPLETE (`PASS`)**. P2-QC Stage 1 is authorized and its prepared qualification harness/report are documented in `P2_QC_STAGE1_QUALIFICATION_REPORT.md`; no Stage 1 tests have executed yet. Remaining prerequisites before P2-QC production implementation: (1) decide V13 `lease_expires_at` reuse vs immediate retry under V13 (no V14), (2) select and qualify the P0 `NEW-5` canonical publication consistency protocol, (3) finalize ambiguous-execution GPU expiry and startup-recovery contracts, and (4) execute the isolated PostgreSQL 19 Testcontainers qualification in remote CI. Runtime attempts remain at one until separate implementation approval.
 
 ## Required evidence and measurable acceptance criteria
 
@@ -71,7 +71,7 @@ P1 is formally closed and its verification is satisfied as an entry dependency. 
 
 Risks include retry storms, duplicate inference cost, false transient classification, non-idempotent result writes, premature session failure, lease races, DB clock dependence, artifact orphan accumulation and extra GPU occupancy. Bound retries and backoff, retain per-attempt staging isolation, and monitor bounded metrics before changing defaults. Rollback should be a feature/configuration rollback to one attempt while retaining the fenced claim/failure code path; do not delete attempt evidence or roll back migrations. Exclude queue redesign, Redis/broker adoption, multiple workstation JVMs, increased GPU concurrency, automatic artifact deletion, schema changes, changes to deterministic playback, and changes to research/model contracts.
 
-## Remaining decisions requiring approval before P2-QC/P2-QD
+## Remaining decisions requiring approval before P2-QC production implementation / P2-QD
 
 - Whether current V13 fields can safely encode durable not-before eligibility; V14 remains unapproved.
 - The safe-recovery condition for ambiguous outcomes and startup recovery/readiness behavior.

@@ -2,7 +2,7 @@
 
 **Project:** SOMNISENSE ADVANCED  
 **Decision area:** P2-Q durable inference queue, retry and session resilience  
-**Status:** P2-QA policy baseline approved. P2-QB is **COMPLETE (`PASS`)** following clean GitHub Actions verification ([`Run 49130157795`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49130157795), commit `2e8c275865e7bb2e938e9c5088b76efd206003ee`: `41/41` Windows + `41/41` Ubuntu). P2-QC/P2-QD remain unauthorized.  
+**Status:** P2-QA policy baseline approved. P2-QB is **COMPLETE (`PASS`)** following clean GitHub Actions verification ([`Run 49130157795`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49130157795), commit `2e8c275865e7bb2e938e9c5088b76efd206003ee`: `41/41` Windows + `41/41` Ubuntu). P2-QC Stage 1 qualification is authorized; P2-QC production implementation and P2-QD remain unauthorized. Stage 1 execution is currently blocked; see `P2_QC_STAGE1_QUALIFICATION_REPORT.md`.  
 **Prerequisite:** P1 is formally `CLOSED` per `P-TRACK_MASTER_EXECUTION_REGISTER.md` and the supplied GitHub Actions Run `49122995113` evidence.  
 **Compatibility boundary:** Preserve M1–M6 accepted behavior, V1–V13, tenant isolation/RLS, the frozen model and SQE, existing queue contracts, one backend JVM, one inference worker and at most one active GPU execution. V14 is not approved.
 
@@ -283,4 +283,4 @@ Acceptance evidence must include exact test counts, Surefire reports, sanitized 
 
 *(Historical workstation note — superseded by `Run 49130157795`: earlier offline local Maven compilation attempts against `<user-profile>\.m2\repository` failed in `javac` on Windows `AccessDeniedException` closing `org\slf4j\jul-to-slf4j\2.0.20\jul-to-slf4j-2.0.20.jar`; the local cache was left untouched.)*
 
-**P2-QB verdict:** **COMPLETE (`PASS`)** — all P2-QB unit and classification requirements compile and pass `41/41` on clean `windows-latest` and `ubuntu-latest` GitHub-hosted runners with runtime `maxAttempts=1` unchanged. P2-QC and P2-QD remain unauthorized.
+**P2-QB verdict:** **COMPLETE (`PASS`)** — all P2-QB unit and classification requirements compile and pass `41/41` on clean `windows-latest` and `ubuntu-latest` GitHub-hosted runners with runtime `maxAttempts=1` unchanged. P2-QC Stage 1 qualification is authorized, but remains unexecuted; production implementation remains unauthorized. P2-QD remains unauthorized.
