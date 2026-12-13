@@ -1,0 +1,358 @@
+name: P2-QB Retry Policy Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p2-qb-verification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-verification:
+    name: Windows P2-QB compile and unit tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '3.9.16'
+          $archive = Join-Path $env:RUNNER_TEMP "apache-maven-$version-bin.zip"
+          $url = "https://downloads.apache.org/maven/maven-3/$version/binaries/apache-maven-$version-bin.zip"
+          $expected = 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Apache Maven archive SHA-512 mismatch: $actual" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $mavenHome = Join-Path $env:RUNNER_TEMP "apache-maven-$version"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $mavenHome 'bin')
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "MAVEN_HOME=$mavenHome"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$($env:RUNNER_TEMP)"
+          & (Join-Path $mavenHome 'bin\mvn.cmd') --version
+
+      - name: Create artifact staging directory and record tool versions
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'backend/target/p2-qb-artifacts/windows/surefire' | Out-Null
+          $rawTools = @(
+            (java --version 2>&1 | Out-String),
+            (mvn --version 2>&1 | Out-String)
+          ) -join "`n"
+          $safeTools = $rawTools.Replace($env:GITHUB_WORKSPACE, '<workspace>').Replace($env:RUNNER_TEMP, '<runner-temp>')
+          if ($env:USERPROFILE) { $safeTools = $safeTools.Replace($env:USERPROFILE, '<user-profile>') }
+          if ($env:JAVA_HOME) { $safeTools = $safeTools.Replace($env:JAVA_HOME, '<java-home>') }
+          if ($env:MAVEN_HOME) { $safeTools = $safeTools.Replace($env:MAVEN_HOME, '<maven-home>') }
+          Set-Content -LiteralPath 'backend/target/p2-qb-artifacts/windows/tool-versions.txt' -Value $safeTools -Encoding utf8NoBOM
+
+      - name: Run focused P2-QB unit tests
+        id: windows_p2qb_test
+        continue-on-error: true
+        shell: pwsh
+        working-directory: backend
+        run: |
+          $logFile = Join-Path $env:RUNNER_TEMP 'p2-qb-windows-mvn.log'
+          & mvn --batch-mode --no-transfer-progress '-Dsurefire.reportNameSuffix=p2qb-windows' '-Dtest=InferenceRetryPolicyTest,M5Stage3BDurableQueueUnitTest,M5Stage3CGpuLeaseUnitTest' test 2>&1 | Tee-Object -FilePath $logFile
+          exit $LASTEXITCODE
+
+      - name: Sanitize reports, validate Surefire outputs, and summarize Windows results
+        id: windows_summary
+        if: always()
+        shell: pwsh
+        env:
+          TEST_OUTCOME: ${{ steps.windows_p2qb_test.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reportRoot = Join-Path $env:GITHUB_WORKSPACE 'backend/target/surefire-reports'
+          $artifactRoot = Join-Path $env:GITHUB_WORKSPACE 'backend/target/p2-qb-artifacts/windows'
+          $surefireDest = Join-Path $artifactRoot 'surefire'
+          function Protect-Text([string]$value) {
+            if ($null -eq $value) { return '' }
+            $safe = $value
+            $safe = $safe -replace '(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+', '$1$2[REDACTED]'
+            $safe = $safe -replace '(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [REDACTED]'
+            $safe = $safe -replace '(?i)\bBasic\s+[A-Za-z0-9+/=]+', 'Basic [REDACTED]'
+            $safe = $safe -replace '(?i)jdbc:[^\s]+', 'jdbc:[REDACTED]'
+            $safe = $safe.Replace($env:GITHUB_WORKSPACE, '<workspace>')
+            $safe = $safe.Replace($env:RUNNER_TEMP, '<runner-temp>')
+            if ($env:USERPROFILE) { $safe = $safe.Replace($env:USERPROFILE, '<user-profile>') }
+            if ($env:JAVA_HOME) { $safe = $safe.Replace($env:JAVA_HOME, '<java-home>') }
+            if ($env:MAVEN_HOME) { $safe = $safe.Replace($env:MAVEN_HOME, '<maven-home>') }
+            return $safe
+          }
+          $rawLog = Join-Path $env:RUNNER_TEMP 'p2-qb-windows-mvn.log'
+          $compileResult = 'UNKNOWN'
+          if (Test-Path -LiteralPath $rawLog) {
+            $logText = Get-Content -LiteralPath $rawLog -Raw
+            if ($logText -match 'Compilation failure|Fatal error compiling') { $compileResult = 'FAILED' }
+            elseif ($logText -match 'surefire:.*:test') { $compileResult = 'PASS' }
+            $safeLines = ($logText -split "`r?`n") | Where-Object { $_ -notmatch '^Download(ing|ed) from ' } | ForEach-Object { Protect-Text $_ }
+            Set-Content -LiteralPath (Join-Path $artifactRoot 'p2qb-windows-compile-and-test.txt') -Value ($safeLines -join "`n") -Encoding utf8NoBOM
+          }
+          $xmlFiles = @()
+          if (Test-Path -LiteralPath $reportRoot) {
+            $xmlFiles = @(Get-ChildItem -LiteralPath $reportRoot -Filter 'TEST-*-p2qb-windows.xml' -File | Sort-Object Name)
+          }
+          $totalTests = 0; $totalFailures = 0; $totalErrors = 0; $totalSkipped = 0
+          $summary = [System.Collections.Generic.List[string]]::new()
+          $summary.Add('## Windows P2-QB verification')
+          $summary.Add('')
+          $summary.Add("Maven step outcome: **$env:TEST_OUTCOME** | Compilation: **$compileResult** | Surefire XML count: **$($xmlFiles.Count)**")
+          $summary.Add('')
+          $summary.Add('| Test class | Tests | Passed | Failures | Errors | Skipped |')
+          $summary.Add('|---|---:|---:|---:|---:|---:|')
+          foreach ($file in $xmlFiles) {
+            [xml]$doc = Get-Content -LiteralPath $file.FullName -Raw
+            foreach ($node in $doc.SelectNodes('//testsuite')) {
+              $t = [int]$node.GetAttribute('tests')
+              $f = [int]$node.GetAttribute('failures')
+              $e = [int]$node.GetAttribute('errors')
+              $s = [int]$node.GetAttribute('skipped')
+              $p = $t - $f - $e - $s
+              $totalTests += $t; $totalFailures += $f; $totalErrors += $e; $totalSkipped += $s
+              $summary.Add("| $($node.GetAttribute('name')) | $t | $p | $f | $e | $s |")
+            }
+            foreach ($node in @($doc.SelectNodes('//properties | //system-out | //system-err'))) { [void]$node.ParentNode.RemoveChild($node) }
+            foreach ($node in $doc.SelectNodes('//failure | //error')) {
+              if ($node.HasAttribute('message')) { $node.SetAttribute('message', (Protect-Text $node.GetAttribute('message'))) }
+              $node.InnerText = Protect-Text $node.InnerText
+            }
+            foreach ($attribute in $doc.SelectNodes('//@*')) { $attribute.Value = Protect-Text $attribute.Value }
+            foreach ($textNode in $doc.SelectNodes('//text()[normalize-space()]')) {
+              if ($textNode.ParentNode.LocalName -notin @('failure','error')) { $textNode.Value = Protect-Text $textNode.Value }
+            }
+            $doc.Save((Join-Path $surefireDest $file.Name))
+          }
+          $totalPassed = $totalTests - $totalFailures - $totalErrors - $totalSkipped
+          $summary.Add("| **Total** | **$totalTests** | **$totalPassed** | **$totalFailures** | **$totalErrors** | **$totalSkipped** |")
+          if ($xmlFiles.Count -eq 0) {
+            $summary.Add('')
+            $summary.Add('ERROR: Zero Surefire XML reports were emitted; Maven failed before or during test execution.')
+          }
+          $summaryText = $summary -join "`n"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summaryText
+          Set-Content -LiteralPath (Join-Path $artifactRoot 'windows-summary.md') -Value $summaryText -Encoding utf8NoBOM
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "WIN_XML_COUNT=$($xmlFiles.Count)"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "WIN_TESTS=$totalTests"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "WIN_PROBLEMS=$($totalFailures + $totalErrors + $totalSkipped)"
+
+      - name: Upload sanitized Windows P2-QB artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p2-qb-windows-verification
+          path: backend/target/p2-qb-artifacts/windows/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail Windows job unless compile and Surefire tests passed
+        if: always()
+        shell: pwsh
+        env:
+          TEST_OUTCOME: ${{ steps.windows_p2qb_test.outcome }}
+        run: |
+          if ($env:TEST_OUTCOME -ne 'success' -or [int]$env:WIN_XML_COUNT -lt 3 -or [int]$env:WIN_TESTS -le 0 -or [int]$env:WIN_PROBLEMS -ne 0) {
+            Write-Error "Windows P2-QB verification failed: outcome=$env:TEST_OUTCOME xmlCount=$env:WIN_XML_COUNT tests=$env:WIN_TESTS problems=$env:WIN_PROBLEMS"
+            exit 1
+          }
+
+  ubuntu-verification:
+    name: Ubuntu P2-QB compile and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=3.9.16
+          archive="$RUNNER_TEMP/apache-maven-${version}-bin.tar.gz"
+          url="https://downloads.apache.org/maven/maven-3/${version}/binaries/apache-maven-${version}-bin.tar.gz"
+          expected='831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6'
+          curl --fail --location --silent --show-error "$url" --output "$archive"
+          actual="$(sha512sum "$archive" | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Apache Maven archive SHA-512 mismatch" >&2
+            exit 1
+          fi
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          maven_home="$RUNNER_TEMP/apache-maven-$version"
+          echo "MAVEN_HOME=$maven_home" >> "$GITHUB_ENV"
+          echo "$maven_home/bin" >> "$GITHUB_PATH"
+          "$maven_home/bin/mvn" --version
+
+      - name: Create artifact staging directory and record tool versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p backend/target/p2-qb-artifacts/ubuntu/surefire
+          {
+            java --version 2>&1
+            echo ""
+            mvn --version 2>&1
+          } | python -c '
+          import os, sys
+          s = sys.stdin.read()
+          for k, r in [("GITHUB_WORKSPACE", "<workspace>"), ("RUNNER_TEMP", "<runner-temp>"), ("HOME", "<user-profile>"), ("JAVA_HOME", "<java-home>"), ("MAVEN_HOME", "<maven-home>")]:
+              v = os.environ.get(k, "")
+              if v:
+                  s = s.replace(v, r)
+          print(s, end="")
+          ' > backend/target/p2-qb-artifacts/ubuntu/tool-versions.txt
+
+      - name: Run focused P2-QB unit tests
+        id: ubuntu_p2qb_test
+        continue-on-error: true
+        shell: bash
+        working-directory: backend
+        run: |
+          set -o pipefail
+          mvn --batch-mode --no-transfer-progress \
+            -Dsurefire.reportNameSuffix=p2qb-ubuntu \
+            -Dtest=InferenceRetryPolicyTest,M5Stage3BDurableQueueUnitTest,M5Stage3CGpuLeaseUnitTest \
+            test 2>&1 | tee "$RUNNER_TEMP/p2-qb-ubuntu-mvn.log"
+
+      - name: Sanitize reports, validate Surefire outputs, and summarize Ubuntu results
+        id: ubuntu_summary
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.ubuntu_p2qb_test.outcome }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          report_root = workspace / "backend/target/surefire-reports"
+          artifact_root = workspace / "backend/target/p2-qb-artifacts/ubuntu"
+          sanitized_root = artifact_root / "surefire"
+          sanitized_root.mkdir(parents=True, exist_ok=True)
+          secret_patterns = [
+              (re.compile(r"(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+"), r"\1\2[REDACTED]"),
+              (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]"),
+              (re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]+"), "Basic [REDACTED]"),
+              (re.compile(r"(?i)jdbc:[^\s]+"), "jdbc:[REDACTED]"),
+          ]
+
+          def scrub(value: str) -> str:
+              for k, rep in [("GITHUB_WORKSPACE", "<workspace>"), ("RUNNER_TEMP", "<runner-temp>"), ("HOME", "<user-profile>"), ("JAVA_HOME", "<java-home>"), ("MAVEN_HOME", "<maven-home>")]:
+                  v = os.environ.get(k, "")
+                  if v:
+                      value = value.replace(v, rep)
+              for pattern, replacement in secret_patterns:
+                  value = pattern.sub(replacement, value)
+              return value
+
+          mvn_log = Path(os.environ["RUNNER_TEMP"]) / "p2-qb-ubuntu-mvn.log"
+          compile_result = "UNKNOWN"
+          if mvn_log.exists():
+              raw_text = mvn_log.read_text(errors="replace")
+              if "Compilation failure" in raw_text or "Fatal error compiling" in raw_text:
+                  compile_result = "FAILED"
+              elif re.search(r"surefire:.*:test", raw_text):
+                  compile_result = "PASS"
+              kept = [scrub(line) for line in raw_text.splitlines() if not line.startswith(("Downloading from ", "Downloaded from "))]
+              (artifact_root / "p2qb-ubuntu-compile-and-test.txt").write_text("\n".join(kept) + "\n")
+
+          xml_files = sorted(report_root.glob("TEST-*-p2qb-ubuntu.xml")) if report_root.exists() else []
+          total_tests = total_failures = total_errors = total_skipped = 0
+          lines = [
+              "## Ubuntu P2-QB verification",
+              "",
+              f"Maven step outcome: **{os.environ.get('TEST_OUTCOME', 'unknown')}** | Compilation: **{compile_result}** | Surefire XML count: **{len(xml_files)}**",
+              "",
+              "| Test class | Tests | Passed | Failures | Errors | Skipped |",
+              "|---|---:|---:|---:|---:|---:|",
+          ]
+          for report in xml_files:
+              tree = ET.parse(report)
+              root = tree.getroot()
+              suites = list(root.iter("testsuite")) if root.tag == "testsuites" else [root]
+              for suite in suites:
+                  t = int(suite.attrib.get("tests", "0"))
+                  f = int(suite.attrib.get("failures", "0"))
+                  e = int(suite.attrib.get("errors", "0"))
+                  s = int(suite.attrib.get("skipped", "0"))
+                  p = t - f - e - s
+                  total_tests += t; total_failures += f; total_errors += e; total_skipped += s
+                  lines.append(f"| {suite.attrib.get('name', report.name)} | {t} | {p} | {f} | {e} | {s} |")
+              for node in list(root.iter("properties")) + list(root.iter("system-out")) + list(root.iter("system-err")):
+                  parent = next((p for p in root.iter() if node in list(p)), None)
+                  if parent is not None:
+                      parent.remove(node)
+              for element in root.iter():
+                  element.attrib.update({k: scrub(v) for k, v in element.attrib.items()})
+                  if element.text:
+                      element.text = scrub(element.text)
+                  if element.tail:
+                      element.tail = scrub(element.tail)
+              ET.indent(tree, space="  ")
+              tree.write(sanitized_root / report.name, encoding="utf-8", xml_declaration=True)
+
+          total_passed = total_tests - total_failures - total_errors - total_skipped
+          lines.append(f"| **Total** | **{total_tests}** | **{total_passed}** | **{total_failures}** | **{total_errors}** | **{total_skipped}** |")
+          if not xml_files:
+              lines.append("")
+              lines.append("ERROR: Zero Surefire XML reports were emitted; Maven failed before or during test execution.")
+          summary = "\n".join(lines) + "\n"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write(summary)
+          (artifact_root / "ubuntu-summary.md").write_text(summary)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write(f"UBU_XML_COUNT={len(xml_files)}\n")
+              fh.write(f"UBU_TESTS={total_tests}\n")
+              fh.write(f"UBU_PROBLEMS={total_failures + total_errors + total_skipped}\n")
+          PY
+
+      - name: Upload sanitized Ubuntu P2-QB artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p2-qb-ubuntu-verification
+          path: backend/target/p2-qb-artifacts/ubuntu/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail Ubuntu job unless compile and Surefire tests passed
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.ubuntu_p2qb_test.outcome }}
+        run: |
+          if [[ "$TEST_OUTCOME" != "success" || "$UBU_XML_COUNT" -lt 3 || "$UBU_TESTS" -le 0 || "$UBU_PROBLEMS" -ne 0 ]]; then
+            echo "Ubuntu P2-QB verification failed: outcome=$TEST_OUTCOME xmlCount=$UBU_XML_COUNT tests=$UBU_TESTS problems=$UBU_PROBLEMS" >&2
+            exit 1
+          fi
