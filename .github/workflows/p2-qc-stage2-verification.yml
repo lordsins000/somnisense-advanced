@@ -244,12 +244,54 @@ jobs:
         if: always()
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $artifactRoot = 'backend/target/p2-qc-stage2-artifacts/windows'
           $dest = Join-Path $artifactRoot 'surefire'
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          function Protect-Text([string]$value) {
+            if ($null -eq $value) { return '' }
+            $safe = $value
+            $safe = $safe -replace '(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+', '$1$2[REDACTED]'
+            $safe = $safe -replace '(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [REDACTED]'
+            $safe = $safe -replace '(?i)\bBasic\s+[A-Za-z0-9+/=]+', 'Basic [REDACTED]'
+            $safe = $safe -replace '(?i)jdbc:[^\s]+', 'jdbc:[REDACTED]'
+            foreach ($pair in @(
+              @{ k = 'GITHUB_WORKSPACE'; r = '<workspace>' },
+              @{ k = 'RUNNER_TEMP'; r = '<runner-temp>' },
+              @{ k = 'USERPROFILE'; r = '<user-profile>' },
+              @{ k = 'JAVA_HOME'; r = '<java-home>' },
+              @{ k = 'MAVEN_HOME'; r = '<maven-home>' }
+            )) {
+              $val = [Environment]::GetEnvironmentVariable($pair.k)
+              if ($val) {
+                $fwd = $val -replace '\\', '/'
+                $safe = $safe.Replace("/$fwd", $pair.r).Replace($fwd, $pair.r).Replace($val, $pair.r)
+              }
+            }
+            return $safe
+          }
           $reports = Get-ChildItem -Path 'backend/target/surefire-reports' -Filter 'TEST-*-p2qc-stage2-windows.xml' -ErrorAction SilentlyContinue
           foreach ($r in $reports) {
-            Copy-Item -Path $r.FullName -Destination $dest -Force
+            [xml]$doc = Get-Content -LiteralPath $r.FullName -Raw -Encoding utf8
+            foreach ($tag in @('properties', 'system-out', 'system-err')) {
+              $nodes = @($doc.SelectNodes("//$tag"))
+              foreach ($n in $nodes) {
+                if ($n.ParentNode) { $null = $n.ParentNode.RemoveChild($n) }
+              }
+            }
+            foreach ($node in @($doc.SelectNodes('//*'))) {
+              if ($node.Attributes) {
+                foreach ($attr in $node.Attributes) {
+                  $attr.Value = Protect-Text $attr.Value
+                }
+              }
+              foreach ($child in @($node.ChildNodes)) {
+                if ($child.NodeType -eq [System.Xml.XmlNodeType]::Text -or $child.NodeType -eq [System.Xml.XmlNodeType]::CDATA) {
+                  $child.Value = Protect-Text $child.Value
+                }
+              }
+            }
+            $doc.Save((Join-Path $dest $r.Name))
           }
           $count = ($reports | Measure-Object).Count
           "P2QC_S2_WIN_XML_COUNT=$count" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

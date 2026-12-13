@@ -50,7 +50,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -255,7 +254,7 @@ class P2QcStage2QualificationTest {
         }
     }
 
-    private DurableInferenceQueueService wrapQueueWithPostPromoteFault(AtomicReference<BlobStoragePort.StagedBlob> ignored) {
+    private DurableInferenceQueueService wrapQueueWithPostPromoteFault() {
         BlobStoragePort throwingStorage = new BlobStoragePort() {
             @Override
             public StagedBlob stageValidatedStream(InputStream inputStream, long maxBytes, ValidatedMetaExtractor validator) {
@@ -490,7 +489,7 @@ class P2QcStage2QualificationTest {
         String sha1 = sha256(bytes1);
         stageBytes(lease1.stagingOutputNpzKey(), bytes1);
 
-        DurableInferenceQueueService faultQueue = wrapQueueWithPostPromoteFault(new AtomicReference<>());
+        DurableInferenceQueueService faultQueue = wrapQueueWithPostPromoteFault();
         assertThatThrownBy(() -> faultQueue.publishVerifiedResultAndComplete(
                 lease1, lease1.stagingOutputNpzKey(), lease1.canonicalOutputNpzKey(), sha1,
                 DomainEnums.JobStatus.COMPLETED, "c".repeat(64), "{}", "[]",
@@ -552,7 +551,9 @@ class P2QcStage2QualificationTest {
         } finally {
             dropTestFlushFailTrigger();
         }
-        assertThat(readRunSnapshot(flushRun.tenantId(), flushRun.runId()).outputUri()).isNull();
+        RunDbSnapshot afterFlushFail = readRunSnapshot(flushRun.tenantId(), flushRun.runId());
+        assertThat(afterFlushFail.status()).isEqualTo("POSTPROCESSING");
+        assertThat(afterFlushFail.outputUri()).isNull();
         assertThat(filesystem.verifySha256(lease1.canonicalOutputNpzKey(), flushSha)).isTrue();
 
         // Part B: DEFERRABLE INITIALLY DEFERRED commit failure after promotion
@@ -625,6 +626,7 @@ class P2QcStage2QualificationTest {
             f.get(15, TimeUnit.SECONDS).ifPresent(winners::add);
         }
         pool.shutdownNow();
+        assertThat(pool.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
 
         assertThat(winners).hasSize(1);
         var lease1 = winners.get(0);
@@ -732,12 +734,19 @@ class P2QcStage2QualificationTest {
     void realChildProcessKillAfterQueuedClaimAllowsSafeRecoveryAndCleanAttempt2Publication() throws Exception {
         SeededRun seeded = seedQueuedRun(2);
         Process child = launchCrashChild(seeded.tenantId(), "CRASH_AFTER_CLAIM_QUEUED");
-        String readyLine = awaitChildReady(child);
-        assertThat(readyLine).startsWith("CHILD_READY:" + seeded.runId() + ":");
+        int exitCode;
+        try {
+            String readyLine = awaitChildReady(child);
+            assertThat(readyLine).startsWith("CHILD_READY:" + seeded.runId() + ":");
 
-        child.destroyForcibly();
-        int exitCode = child.waitFor();
-        assertThat(exitCode).isNotZero();
+            child.destroyForcibly();
+            exitCode = child.waitFor();
+            assertThat(exitCode).isNotZero();
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+            }
+        }
 
         // Unexpired lease is preserved by recovery
         var beforeExpiry = queueService.recoverTenantRuns(seeded.tenantId());
@@ -776,14 +785,22 @@ class P2QcStage2QualificationTest {
 
         SeededRun seeded = seedQueuedRun(2);
         Process child = launchCrashChild(seeded.tenantId(), "CRASH_MID_INFERENCE");
-        String readyLine = awaitChildReady(child);
-        String[] parts = readyLine.split(":");
-        assertThat(parts).hasSizeGreaterThanOrEqualTo(7);
-        String childToken = parts[5];
+        String childToken;
+        int exitCode;
+        try {
+            String readyLine = awaitChildReady(child);
+            String[] parts = readyLine.split(":");
+            assertThat(parts).hasSizeGreaterThanOrEqualTo(7);
+            childToken = parts[5];
 
-        child.destroyForcibly();
-        int exitCode = child.waitFor();
-        assertThat(exitCode).isNotZero();
+            child.destroyForcibly();
+            exitCode = child.waitFor();
+            assertThat(exitCode).isNotZero();
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+            }
+        }
 
         // Before expiry: neither GPU lease nor mid-inference run is cleared prematurely
         assertThat(gpuLeaseService.tryAcquire(seeded.tenantId(), "impatient-worker", Duration.ofSeconds(30))).isEmpty();

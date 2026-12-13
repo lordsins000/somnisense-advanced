@@ -416,9 +416,10 @@ public class DurableInferenceQueueService {
                 && terminalStatus != DomainEnums.JobStatus.ABSTAINED_FULL) {
             throw new IllegalArgumentException("terminalStatus must be COMPLETED or ABSTAINED_FULL.");
         }
-        if (canonicalOutputNpzKey == null || !canonicalOutputNpzKey.equals(lease.canonicalOutputNpzKey())
+        if (stagingOutputNpzKey == null || !stagingOutputNpzKey.equals(lease.stagingOutputNpzKey())
+                || canonicalOutputNpzKey == null || !canonicalOutputNpzKey.equals(lease.canonicalOutputNpzKey())
                 || canonicalOutputNpzKey.equals(stagingOutputNpzKey)) {
-            throw new IllegalArgumentException("canonicalOutputNpzKey must match immutable attempt-specific lease key.");
+            throw new IllegalArgumentException("Artifact keys must match immutable attempt-specific lease staging and canonical keys.");
         }
 
         DbContextHolder.runWithContextVoid(DbExecutionContext.systemWorker(lease.tenantId()), () ->
