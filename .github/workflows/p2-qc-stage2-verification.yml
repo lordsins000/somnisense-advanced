@@ -225,6 +225,7 @@ jobs:
           Expand-Archive -Path $archive -DestinationPath $env:RUNNER_TEMP -Force
           $mvnHome = Join-Path $env:RUNNER_TEMP "apache-maven-$version"
           "MAVEN_HOME=$mvnHome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$($env:RUNNER_TEMP)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           (Join-Path $mvnHome 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           & (Join-Path $mvnHome 'bin\mvn.cmd') --version
 
