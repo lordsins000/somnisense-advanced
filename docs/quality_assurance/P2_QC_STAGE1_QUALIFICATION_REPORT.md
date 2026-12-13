@@ -2,87 +2,36 @@
 
 **Project:** SOMNISENSE ADVANCED  
 **Stage:** P2-QC Stage 1 technical qualification  
-**Status:** `BLOCKED` — qualification tests have not executed.  
+**Status:** **`QUALIFIED WITH CONDITIONS`** — `P2QcStage1QualificationTest` compiled and passed **`7/7`** on isolated GitHub Actions Ubuntu PostgreSQL 19 Testcontainers ([`Run 49133789617`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49133789617), commit `6a6655f366b0df15d002a31099157c3e7dea30d6`). Production implementation, `V14`, runtime retries (`maxAttempts=1`), and P2-QD remain unauthorized.  
 **Scope:** Test-only V13 scheduling and P0 NEW-5 publication-boundary qualification. No production implementation is authorized by this stage.
 
 ## Executive result
 
-Source inspection confirms that V13 stores a worker lease expiry, attempt counter, and fencing generation, but has no dedicated retry `not_before` field. The existing retry transition makes a retry immediately claimable by setting `lease_expires_at = claimed_at`. A future lease expiry can gate the existing claim query, but it retains the prior worker token and remains renewable while the run is `QUEUED`; this overloads ownership and due-time semantics. V13 reuse is therefore **not qualified as safe** by source evidence.
+1. **GitHub access & publication resolved:** Using the authenticated `lordsins000` `gh` CLI session (`repo`, `workflow` scopes), `.github/workflows/p2-qc-stage1-qualification.yml` was registered on `main` (`1cc259c`, manual `workflow_dispatch` only) while keeping qualification code and documentation isolated on dedicated branch `p2/p2-qc-stage1-qualification` without merging into `main`.
+2. **CI Attempt 1 diagnosis & harness fix:** Initial dispatch [`Run 49133438231`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49133438231) (`9dfe8e1f2cad433184a4fcf414776e911a4d65be`) compiled cleanly but failed `0/7` (`7` errors) on V1 constraint `patients_patient_pseudonym_check` (`^ADV_[A-Z]+_[0-9]{4,}$`). Fixing the synthetic pseudonym generator (`ADV_PQC_50001+`), aligning `expireLease()` to `V13` constraint `lease_expires_at >= claimed_at` (`lease_expires_at = claimed_at` + database expiry poll), and adding sanitized `P2QC_OBS` telemetry without altering assertions produced commit `6a6655f366b0df15d002a31099157c3e7dea30d6`.
+3. **CI Attempt 2 (`Run 49133789617`) passed `7/7`:** On `ubuntu-latest` (Temurin `25.0.5.1+2`, SHA-512 verified Apache Maven `3.9.16`), `94` main + `31` test source files compiled cleanly, `postgres:19.0-alpine3.23` (`f728bad712f9...`) started on a dynamic port with `testcontainers/ryuk:0.14.0`, Flyway applied `V1`–`V13` in `0.439s`, and **`P2QcStage1QualificationTest` passed `7/7` (`0` failures, `0` errors, `0` skipped, `27.019 s`)**.
+4. **Empirical findings:**
+   - **Workstream A (V13):** Future `lease_expires_at` gated premature worker claims and preserved queued state across recovery until DB-clock expiry (`recoveredExpiredQueued=1`, single concurrent reclaim winner with `finalGeneration=2`), **but retained `first.workerLeaseToken()` and allowed `renewLease()` (`renewedExpiryAfterInitial=true`) while `QUEUED`**, confirming ownership/due-time coupling.
+   - **Workstream B (P0 NEW-5):** Post-promotion exception, DB flush failure (`BEFORE UPDATE`), and deferred commit failure (`CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED`) all rolled PostgreSQL back to `POSTPROCESSING` while leaving promoted/overwritten canonical bytes on disk. Immutable attempt-specific publication can preserve external REST/FastAPI/storage contracts if canonical keys are read from `prediction_runs.output_npz_uri`.
 
-The publication method promotes a verified staged file before flushing the completed run and committing PostgreSQL state. Those operations do not share a transaction. A failure after promotion can leave the new canonical file visible while the database still describes an unfinished run; replacing an existing per-run canonical key can also lose the prior bytes. This is a confirmed cross-resource consistency window, not evidence of corruption in a particular run.
+## Environment, CI runs, and evidence status
 
-The new qualification test class and manual-only workflow are prepared. Local Testcontainers execution was unavailable because the Docker API named pipe denied access. GitHub publication/dispatch could not proceed because the execution environment reports the `lordsins000` CLI token invalid and blocks API network access. The focused Maven test-compilation attempt was also blocked by the existing cached SLF4J JAR access exception. **No qualification test ran; no V13 or publication scenario is marked passed.**
-
-## Environment and evidence status
-
-| Check | Evidence | Result |
+| Item | Evidence | Result |
 |---|---|---|
-| Workstation Docker availability | `docker info --format '{{.ServerVersion}} {{.OperatingSystem}}'` | Docker API unavailable: permission denied connecting to `npipe:////./pipe/docker_engine`. No container was started. |
-| GitHub CLI identity | `gh auth status` | `lordsins000` token reported invalid. |
-| GitHub API reachability | `gh api user --jq .login`; `gh repo view lordsins000/somnisense-advanced ...` | Blocked by execution-environment network policy (`connectex` to `api.github.com`). No remote workflow was dispatched. |
-| Local test compilation | Cached Maven 3.9.16, Java 25; see command below | Initial syntax error in the new test was corrected. The subsequent compile stopped at `Fatal error compiling` for `<user-profile>\.m2\repository\org\slf4j\jul-to-slf4j\2.0.20\jul-to-slf4j-2.0.20.jar`. Compilation is not verified. |
-| Test execution | No Surefire output | **0 tests executed.** No PostgreSQL project database was accessed. |
+| GitHub CLI identity | `gh auth status` (`lordsins000`, `repo` + `workflow` scopes; tokens masked) | **PASS** (earlier failure was sandbox-specific) |
+| Repository & branches | `lordsins000/somnisense-advanced` (`PRIVATE`): `main` @ `1cc259c` (workflow registration only), `p2/p2-qc-stage1-qualification` @ `6a6655f366b0df15d002a31099157c3e7dea30d6` (not merged into `main`) | **PASS** |
+| Attempt 1 | [`Run 49133438231`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49133438231) (`9dfe8e1f2cad433184a4fcf414776e911a4d65be`) | `failure` (`0/7` passed, `7` errors — `patients_patient_pseudonym_check` in harness seed) |
+| Attempt 2 | [`Run 49133789617`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49133789617), Job [`151142787950`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49133789617/job/151142787950) (`6a6655f366b0df15d002a31099157c3e7dea30d6`) | **`success`** — Compile `PASS` (`94` main + `31` test), **`7/7` PASS** (`0` fail/err/skip) |
+| Toolchain & OS | `ubuntu-latest` (`Linux 7.0.0-1020-azure`, `amd64`), Eclipse Adoptium `Temurin-25.0.5.1+2`, Apache Maven `3.9.16` (SHA-512 verified) | Captured in `tool-versions.txt` |
+| Container & Flyway lifecycle | `testcontainers/ryuk:0.14.0` (`RyukResourceReaper`), `postgres:19.0-alpine3.23` (`f728bad712f9...`, started in `PT5.49401579S`, dynamic JDBC URL `jdbc:[REDACTED]`), Flyway `V1`–`V13` applied in `0.439s`, `@AfterAll postgres.stop()` | `77` sanitized lifecycle lines captured in `testcontainers-lifecycle-sanitized.txt` |
+| Downloaded artifacts | `backend/target/p2-qc-stage1-artifacts-49133789617/p2-qc-stage1-qualification/` (`summary.md`, `tool-versions.txt`, `p2qc-stage1-compile-and-test.txt`, `testcontainers-lifecycle-sanitized.txt`, `surefire/TEST-com.somnisense.advanced.P2QcStage1QualificationTest-p2qc-stage1.xml`) | Preserved locally under ignored `backend/target/` |
+| Shared databases | Canonical `:5434` (`V12`) and local Stage 5 `:5435` (`V13`) | Untouched; zero connections |
 
-The repository origin was read as `https://github.com/lordsins000/somnisense-advanced.git`; current branch was `p2/p2-qb-verification`. No branch was created, no files were staged/committed/pushed, and no workflow was dispatched. The existing working-tree modifications and untracked files were preserved. Docker and GitHub blocks prevent authoritative execution under this stage’s approved test design.
+*(Historical note: prior offline local Maven compilation attempts stopped at `Fatal error compiling` for `<user-profile>\.m2\repository\org\slf4j\jul-to-slf4j\2.0.20\jul-to-slf4j-2.0.20.jar`; superseded by clean GitHub Actions `Run 49133789617`.)*
 
-## Workstream A — V13 durable retry scheduling
+## Observed test counts, DB states, and filesystem hashes (`Run 49133789617`)
 
-### Verified implementation behavior
-
-- `PredictionRunEntity` and V13 carry `attempt_count`, `max_attempts`, `worker_id`, `worker_lease_token`, `claimed_at`, `lease_expires_at`, `heartbeat_at`, and `fencing_generation`. V13 constrains a claimed row to have its lease identity and a lease expiry no earlier than `claimed_at`; it does not define retry due-time separately.
-- `DurableInferenceQueueService.claimNextQueuedRun()` filters `QUEUED` rows by attempt bound and either no token or `lease_expires_at < pg_catalog.clock_timestamp()`, then uses `FOR UPDATE SKIP LOCKED`, increments attempt count and fencing generation, and replaces the worker token.
-- `handleRunExecutionFailure()` requeues eligible work with `lease_expires_at = claimed_at`, so current source behavior is immediate eligibility, not durable backoff.
-- `renewLease()` accepts `QUEUED` among its statuses. A future expiry retained on a retryable queued row can therefore be extended by a worker heartbeat using the same token.
-- `recoverTenantRuns()` clears an expired queued lease and leaves a retryable row `QUEUED`; it also terminally fails exhausted or in-flight expired rows. Repeated recovery is row-state idempotent in these SQL transitions, but audit behavior has not been qualified here.
-- V13’s trigger allows claims/reclaims to increment attempts and fencing generation, and rejects reclaim until the prior expiry is past. Database time is already used in claim, recovery, and lease comparisons.
-
-References: `backend/src/main/java/com/somnisense/advanced/domain/PredictionRunEntity.java`; `backend/src/main/java/com/somnisense/advanced/service/DurableInferenceQueueService.java` (`claimNextQueuedRun`, `renewLease`, `handleRunExecutionFailure`, `recoverTenantRuns`); `backend/src/main/resources/db/migration/V13__m5_patient_consent_durable_queue_and_gpu_leases.sql` (lease/attempt constraints and prediction-run trigger).
-
-### Qualification harness prepared
-
-`backend/src/test/java/com/somnisense/advanced/P2QcStage1QualificationTest.java` contains seven Testcontainers tests using PostgreSQL `19.0-alpine3.23`, a dynamically mapped container port/JDBC URL, V1–V13 Flyway initialization, synthetic tenant/run records, and a JUnit temporary filesystem root. It does not reference `:5434` or `:5435`, mount a persistent database volume, or start another backend JVM.
-
-The V13 test exercises candidate expiry reuse, pre-due non-claimability, PostgreSQL-clock expiry, repeat recovery, concurrent claimers and fencing. It also deliberately renews the retained worker lease after requeue to characterize whether a heartbeat can move the proposed due time. These are test assertions, **not execution results**. A future-expiry row is manually constructed with test SQL because production retry scheduling must remain unchanged during Stage 1.
-
-### Decision
-
-**Do not activate delayed retry by repurposing `lease_expires_at` yet.** The field is technically capable of gating the existing claim predicate when populated with a future value, and the expiry/recovery machinery can make it claimable later. But the future value also means the row remains owned by its prior worker identity; the current renewal path can extend it. The qualification must run in isolated CI and its heartbeat result must be reviewed before deciding whether a narrowly scoped V13 design is viable.
-
-Until qualified, the safest V13-compatible operational policy is immediate bounded retry only for positively safe transient failures, while keeping `maxAttempts=1` in production. If a durable delayed schedule cannot be represented without ambiguous lease ownership, a dedicated V14 field is the clearest alternative but remains unapproved. An in-memory timer is not restart durable.
-
-## Workstream B — P0 NEW-5 publication consistency
-
-### Verified transaction boundary
-
-`DurableInferenceQueueService.publishVerifiedResultAndComplete()` runs its database work in a transaction, binds worker fencing, checks the active run/attempt and locks the session, verifies/promotes the staged artifact through `BlobStoragePort`, then writes event/result/session/audit state and flushes entities. Filesystem promotion is an external operation and is not enlisted in the PostgreSQL transaction.
-
-The staging key is attempt-specific (`sessions/{session}/runs/{run}/attempts/{attempt}_{generation}_{token}.npz`), but the canonical key is shared by attempts (`sessions/{session}/runs/{run}.npz`). Consequently:
-
-1. A failure before promotion should leave database state and old canonical bytes intact and retain the verified staging object for diagnosis/recovery.
-2. A failure immediately after successful promotion, during database flush, or at database commit can roll back the database while leaving the promoted bytes visible.
-3. If a previous canonical object existed, successful file replacement followed by DB rollback can leave the prior DB reference associated with changed bytes; compensation is not implemented in this method.
-4. A stale worker is checked before promotion and is fenced from publishing after a newer claim, but this does not close the crash window after a valid promotion.
-5. A caller that loses its response after the transaction commits should observe a completed DB row and canonical bytes on retry/read; this is an idempotency question for the API layer, not atomicity between resources.
-
-References: `DurableInferenceQueueService.java` (`ClaimedRunLease` key methods and `publishVerifiedResultAndComplete()`); `BlobStoragePort.java`; `LocalFilesystemBlobStorageAdapter.java` (`promoteVerifiedBlob()`); `PredictionRunEntity.java` result fields; V13 fencing trigger. The current storage adapter verifies SHA-256 and atomically promotes on the supported filesystem path, but does not create a cross-resource transaction or guarantee fsync/crash durability.
-
-### Failure-injection harness prepared
-
-The same test class includes seven total tests covering before-promotion integrity rejection, injected exception immediately after promotion, database flush trigger failure, deferred commit trigger failure, stale-worker fencing, repeated recovery/publication, and simulated response loss after commit. Each publication scenario asserts database status and bytes read back from the synthetic filesystem. The flush/commit triggers are test-only objects created in the disposable container and removed in `finally`; no migration is changed. The “interruption” case is modeled by an exception immediately after the filesystem move, not by forcibly terminating a JVM or host process. No such test executed in this environment.
-
-### Protocol recommendation and V14 implications
-
-Do not describe promotion plus DB commit as atomic. Stage 2 should compare:
-
-- **V13-only guarded compensation:** preserve prior canonical bytes before replacement, record enough intent using existing fields, and prove recovery/compensation is fenced and idempotent. A process crash between any two steps must be explicitly covered. Source inspection has not established that existing fields safely express intent or preserve a prior canonical object.
-- **Immutable attempt-specific publication:** promote to a unique immutable attempt key and commit the database pointer only after hash verification. A crash can leave an unreferenced object but cannot overwrite a previous attempt’s bytes; a read-only reconciliation process can identify candidates. It still needs a deliberate recovery policy and does not create filesystem fsync guarantees.
-- **Dedicated V14 publication-intent state:** clearest durable state machine if V13 fields cannot represent intent and recovery safely. This needs a separate migration proposal and approval; it is not authorized here.
-
-Prefer the immutable attempt-specific approach if it preserves all external storage/API contracts. Do not automatically delete an orphan or ambiguous artifact. Reconciliation must remain dry-run/read-only by default, verify ownership and database references, check active jobs/leases and grace periods, record an audit trail, and offer recovery before any separately approved deletion.
-
-## Test command and count
-
-Configured manual CI command:
+Executed command on `ubuntu-latest`:
 
 ```bash
 mvn --batch-mode --no-transfer-progress \
@@ -91,29 +40,46 @@ mvn --batch-mode --no-transfer-progress \
   -f backend/pom.xml test
 ```
 
-Expected class count is **7 tests**, based on the seven `@Test` methods. This is a test inventory, not a result. The command is configured in `.github/workflows/p2-qc-stage1-qualification.yml`, which has only `workflow_dispatch` and runs one Ubuntu job; it captures sanitized Surefire XML and summary, uses Testcontainers-managed ephemeral PostgreSQL, and does not deploy or publish artifacts other than the short-retention sanitized evidence artifact.
+Exact Surefire result: **`Tests run: 7, Failures: 0, Errors: 0, Skipped: 0`** (`Time elapsed: 27.019 s`).
 
-Local compile-only diagnostic command:
+| Test Method (`P2QcStage1QualificationTest`) | Duration (s) | Observed DB State & Injected Failure Behavior (`P2QC_OBS`) | Observed Filesystem Bytes & SHA-256 |
+|---|---:|---|---|
+| `v13LeaseExpiryCanPersistAsDelayedQueuedEligibilityButStillRepresentsWorkerOwnership` | 1.160 | Pre-due claim/recovery blocked; `renewLease` succeeded (`renewedExpiryAfterInitial=true`); after expiry recovery (`recoveredExpiredQueued=1`), 2 concurrent workers yielded 1 reclaim (`state=QUEUED`, `attemptCount=2`, `finalGeneration=2`) | Synthetic run only; no canonical blob written |
+| `failedPromotionBeforeCanonicalMovePreservesExistingCanonicalBytesAndDatabaseState` | 0.046 | Promotion hash check failed before move; DB remained `POSTPROCESSING` | Prior canonical `22` B (`d6f440be857897c0a5d30068fc0f77fc0256669239b7dbe2ba8c2ec6bbd215ba`) and staged `18` B (`ba452cd9ddac5b70879c721d3b7fc31b52f4d75340dd690d001699967841531d`) intact |
+| `exceptionImmediatelyAfterPromotionLeavesCanonicalOrphanAndRollsBackDatabase` | 0.047 | Injected `P2QC_TEST_AFTER_PROMOTION` rolled DB back to `POSTPROCESSING` | Promoted `19` B (`ae0cb55f281ab8bf9750c800bb22b654bd7a8f03051297a15c5417f730100811`) overwrote prior canonical (`d6f440be...`); `stagingExists=false` |
+| `databaseFlushFailureAfterPromotionLeavesCanonicalOrphan` | 0.138 | `BEFORE UPDATE` trigger failure rolled DB back to `POSTPROCESSING` | Orphaned canonical `21` B (`fc5103747efd22fae513cfca11e421ac1edfedd9b70253d905dc990e2e3f8205`) left on disk |
+| `deferredCommitFailureAfterPromotionLeavesCanonicalOrphan` | 0.109 | `DEFERRABLE INITIALLY DEFERRED` commit trigger failure rolled DB back to `POSTPROCESSING` | Orphaned canonical `22` B (`f2827a9b9075763a087b26477d8af3d94ebb19687dfdd52b5d2325ec1c4df4f6`) left on disk |
+| `staleWorkerCannotPublishAndRepeatedRecoveryDoesNotAlterCommittedArtifact` | 0.090 | Old worker rejected (`StaleWorkerLeaseException`); current worker committed (`state=COMPLETED`, `attemptCount=2`); 2 recovery calls and post-completion publish left state unchanged | Canonical untouched: `16` B (`236301f8cec9e21e7bcefa18b077941290c8ea92c007c181945b378289f913e5`) |
+| `simulatedLostResponseAfterCommitLeavesConsistentCommittedState` | 0.871 | Post-commit `SimulatedResponseLoss` left DB `COMPLETED` (`attemptCount=1`) | Canonical intact: `25` B (`075a2e8591b561ffa382c85573d73b333e315c4f6c5508cb3de897a2a835713b`); `stagingExists=false` |
 
-```powershell
-& '<user-profile>\.m2\wrapper\dists\apache-maven-3.9.16\...\bin\mvn.cmd' --batch-mode --offline '-Dmaven.repo.local=<user-profile>\.m2\repository' -f backend/pom.xml -DskipTests test-compile
-```
+## Independent assessment (Workstreams A, B, C)
 
-After one test-source syntax correction, the compiler stopped on `Fatal error compiling` at the cached `jul-to-slf4j-2.0.20.jar`. No test class ran and no Surefire XML was generated. No cache repair or dependency download was attempted.
+### A. V13 retry scheduling and ownership semantics
 
-## Remaining risks and prerequisites
+Experimentally verified on PostgreSQL `19.0` (`V1`–`V13`) that `lease_expires_at` can mechanically delay `claimNextQueuedRun()` and prevent premature `recoverTenantRuns()` clearing while in the future, then converge to a single reclaim winner (`finalGeneration=2`). However, **repurposing `lease_expires_at` alone is NOT qualified as safe** because the requeued `QUEUED` row retains `first.workerLeaseToken()` and `renewLease()` continues to accept `QUEUED`, allowing a prior worker/heartbeat to push back the due time (`renewedExpiryAfterInitial=true`). Stage 2 must explicitly choose among: (1) immediate bounded V13 retries for verified pre-execution transient failures, (2) a constrained V13 design that revokes `QUEUED` renewal or clears ownership cleanly without breaking V13 triggers, or (3) a separately authorized `V14` `next_attempt_at` column. Runtime `maxAttempts` remains **`1`**.
 
-1. **CI execution blocker:** restore valid GitHub CLI authentication and enable API access for this environment, or have the project lead manually publish/dispatch the dedicated branch workflow. No branch, commit, or dispatch occurred.
-2. **V13 decision:** the expiry field can be a due-time gate, but the prior lease identity and renewal behavior must be resolved; no V13 strategy is accepted yet.
-3. **NEW-5:** failure injection must confirm the documented orphan/overwrite windows on actual PostgreSQL 19 + filesystem bytes. A safe recovery/publication protocol must be selected before runtime attempts increase.
-4. **Process-crash scope:** current harness models exceptions and transaction rollback; true forced process termination and physical power-loss/fsync durability remain outside this test and cannot be claimed.
-5. **Recovery:** current startup recovery fails expired in-flight work rather than resuming a publication intent. A read-only artifact reconciliation design is not a durable publication recovery protocol.
-6. **V14:** no migration is added or approved. Determine V13 sufficiency from the executed failure-injection results before proposing V14.
+### B. NEW-5 publication consistency and recovery
+
+Confirmed empirically across three fault boundaries (`exceptionImmediatelyAfterPromotion`, `databaseFlushFailureAfterPromotion`, `deferredCommitFailureAfterPromotion`): because filesystem promotion precedes PostgreSQL commit outside a shared transaction, failures between promotion and commit leave PostgreSQL in `POSTPROCESSING` while writing or overwriting canonical `.npz` bytes on disk. Stage 2 must adopt a safe publication/compensation or immutable-attempt protocol before raising `maxAttempts` above `1`.
+
+### C. Immutable attempt-specific publication vs external storage/API contracts
+
+Direct inspection of `backend/src/main` (`web/`, `service/`, `PredictionRunEntity`, `V1`/`V3`/`V8`/`V13`) and `inference_service/somnisense_inference` confirms:
+- Public REST DTOs and controllers (`backend/src/main/java/com/somnisense/advanced/web/`) do **not** expose `outputNpzUri` or filesystem storage keys.
+- FastAPI `inference_engine.py` / `schemas.py` already accept and write whichever safe contained relative `.npz` path Spring provides in `output_npz_uri`.
+- `V1`/`V3` schema constraints on `prediction_runs.output_npz_uri` validate any safe contained `.npz` key without `..` or scheme/drive prefixes (`V8`/`V13` keep committed runs immutable).
+
+Therefore, **immutable attempt-specific canonical publication** (for example `sessions/{sessionId}/runs/{runId}/published/{attempt}_{generation}_{token}.npz`, pointed to by `prediction_runs.output_npz_uri`) **preserves external REST, FastAPI, and `BlobStoragePort` contracts** while eliminating overwrite/corruption of a prior attempt's committed bytes. Any internal consumer, reconciliation rule, or test assuming the fixed `sessions/{sessionId}/runs/{runId}.npz` key shape must resolve via `prediction_runs.output_npz_uri`, and unreferenced orphan attempt blobs from aborted runs must still be handled under read-only reconciliation rules (never automatic deletion).
+
+## Important test limitations
+
+- Tests 3–5 simulate interruption immediately after promotion using an injected Java exception (`PromotionFaultControl`) and PostgreSQL `BEFORE UPDATE` / `DEFERRABLE INITIALLY DEFERRED` test triggers. **This does NOT prove behavior under OS-level `SIGKILL` process termination, JVM abrupt crash, physical power loss, kernel/page-cache crash behavior, or POSIX `fsync` durability.**
+- No production code was altered, retries remain inactive (`maxAttempts=1`), `V1`–`V13` remain frozen, no `V14` migration was added, and P2-QD remains untouched.
 
 ## Recommended P2-QC Stage 2 scope and Project Lead decisions
 
-Stage 2 should, in order: (1) run this class on isolated Ubuntu Testcontainers CI and review every Surefire row/log; (2) decide either safe immediate bounded retries under V13 or what additional persisted due-time state is needed; (3) select immutable attempt-specific publication versus a fenced intent/compensation protocol; (4) implement only the selected NEW-5 protocol after separate approval; (5) repeat the full failure matrix, including process termination boundaries, before enabling any runtime retry; and (6) keep `maxAttempts=1` until independent review and acceptance.
+1. **Project Lead decision on V13 scheduling:** Select V13-only immediate bounded transient retry vs `QUEUED`-safe due-time isolation vs separately proposed/authorized `V14` `next_attempt_at`.
+2. **Project Lead decision on NEW-5 protocol:** Approve immutable attempt-specific canonical publication (updating internal canonical key derivation/reconciliation inventory accordingly) before enabling `maxAttempts > 1`.
+3. **Stage 2 verification scope:** Execute the selected design in isolated PostgreSQL 19 Testcontainers CI, include explicit interrupted-worker/orphan recovery tests, update reconciliation tests, and obtain independent review before activating runtime retries (`maxAttempts > 1`).
 
-Project Lead approval is required for the V13 schedule-versus-immediate-retry choice, publication protocol, whether a V14 proposal is warranted, and the point at which runtime attempts may be raised above one. P2-QD heartbeat/recovery implementation and queue dispatch coalescing remain outside this stage.
-
-**Final verdict: `BLOCKED`.** Qualification evidence and CI execution are unavailable; no scenario is passed or approved for production implementation.
+**Final verdict:** **`QUALIFIED WITH CONDITIONS`** — Stage 1 qualification harness executed and passed (`7/7`) in isolated PostgreSQL 19 CI (`Run 49133789617`); empirical V13 ownership-coupling and NEW-5 post-promotion orphan/overwrite findings plus the crash/fsync simulation boundary constrain progression to Stage 2 pending Project Lead decisions above.
