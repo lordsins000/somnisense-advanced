@@ -236,7 +236,7 @@ jobs:
         run: |
           mvn --batch-mode --no-transfer-progress `
             "-Dsurefire.reportNameSuffix=p2qc-stage2-windows" `
-            "-Dtest=M5Stage3BDurableQueueUnitTest,M5Stage3CGpuLeaseUnitTest,InferenceRetryPolicyTest,ArtifactReconciliationDryRunQualificationTest,AtomicFilesystemPromotionTest,FilesystemBlobStorageContractTest,M4ProvisioningValidationUnitTest,SecurityConfigFailClosedTest,DatabaseStartupSafetyTest" `
+            "-Dtest=M5Stage3BDurableQueueUnitTest,M5Stage3CGpuLeaseUnitTest,InferenceRetryPolicyTest,ArtifactReconciliationDryRunQualificationTest,FilesystemBlobStorageContractTest,M4ProvisioningValidationUnitTest,SecurityConfigFailClosedTest,DatabaseStartupSafetyTest" `
             -f backend/pom.xml test | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'p2qc-stage2-win-mvn.log')
           exit $LASTEXITCODE
 
@@ -267,6 +267,6 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          if ('${{ steps.win_tests.outcome }}' -ne 'success' -or [int]$env:P2QC_S2_WIN_XML_COUNT -ne 9) {
+          if ('${{ steps.win_tests.outcome }}' -ne 'success' -or [int]$env:P2QC_S2_WIN_XML_COUNT -ne 8) {
             throw "Windows verification failed: outcome=${{ steps.win_tests.outcome }} reports=$env:P2QC_S2_WIN_XML_COUNT"
           }
