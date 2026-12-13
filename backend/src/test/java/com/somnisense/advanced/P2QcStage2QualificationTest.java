@@ -434,7 +434,19 @@ class P2QcStage2QualificationTest {
                 DbExecutionContext.systemRecovery(seeded.tenantId()),
                 () -> new TransactionTemplate(txManager).executeWithoutResult(s ->
                         jdbcTemplate.update("UPDATE public.prediction_runs SET worker_id = NULL, worker_lease_token = NULL, claimed_at = NULL, lease_expires_at = NULL, heartbeat_at = NULL WHERE run_id = ?", seeded.runId()))
-        )).hasStackTraceContaining("42501");
+        )).hasStackTraceContaining("Recovery cannot touch an unexpired leased prediction run")
+                .satisfies(throwable -> {
+                    Throwable cur = throwable;
+                    String sqlState = null;
+                    while (cur != null) {
+                        if (cur instanceof SQLException sqlEx) {
+                            sqlState = sqlEx.getSQLState();
+                            break;
+                        }
+                        cur = cur.getCause();
+                    }
+                    assertThat(sqlState).isEqualTo("42501");
+                });
 
         // 4. Storing future delay in lease_expires_at keeps prior worker ownership live, allowing prior renewLease on QUEUED
         var renewed = queueService.renewLease(first, Duration.ofSeconds(45));
