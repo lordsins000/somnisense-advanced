@@ -89,9 +89,14 @@ jobs:
             $safe = $safe -replace '(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [REDACTED]'
             $safe = $safe -replace '(?i)\bBasic\s+[A-Za-z0-9+/=]+', 'Basic [REDACTED]'
             $safe = $safe -replace '(?i)jdbc:[^\s]+', 'jdbc:[REDACTED]'
-            $safe = $safe.Replace($env:GITHUB_WORKSPACE, '<workspace>')
-            $safe = $safe.Replace($env:RUNNER_TEMP, '<runner-temp>')
-            if ($env:USERPROFILE) { $safe = $safe.Replace($env:USERPROFILE, '<user-profile>') }
+            $wsForward = $env:GITHUB_WORKSPACE -replace '\\', '/'
+            $tmpForward = $env:RUNNER_TEMP -replace '\\', '/'
+            $safe = $safe.Replace("/$wsForward", '<workspace>').Replace($wsForward, '<workspace>').Replace($env:GITHUB_WORKSPACE, '<workspace>')
+            $safe = $safe.Replace("/$tmpForward", '<runner-temp>').Replace($tmpForward, '<runner-temp>').Replace($env:RUNNER_TEMP, '<runner-temp>')
+            if ($env:USERPROFILE) {
+              $upForward = $env:USERPROFILE -replace '\\', '/'
+              $safe = $safe.Replace("/$upForward", '<user-profile>').Replace($upForward, '<user-profile>').Replace($env:USERPROFILE, '<user-profile>')
+            }
             if ($env:JAVA_HOME) { $safe = $safe.Replace($env:JAVA_HOME, '<java-home>') }
             if ($env:MAVEN_HOME) { $safe = $safe.Replace($env:MAVEN_HOME, '<maven-home>') }
             return $safe

@@ -2,7 +2,7 @@
 
 **Project:** SOMNISENSE ADVANCED  
 **Decision area:** P2-Q durable inference queue, retry and session resilience  
-**Status:** P2-QA policy baseline approved. P2-QB code is implemented, but focused verification is blocked; P2-QC/P2-QD remain unauthorized.  
+**Status:** P2-QA policy baseline approved. P2-QB is **COMPLETE (`PASS`)** following clean GitHub Actions verification ([`Run 49130157795`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49130157795), commit `2e8c275865e7bb2e938e9c5088b76efd206003ee`: `41/41` Windows + `41/41` Ubuntu). P2-QC/P2-QD remain unauthorized.  
 **Prerequisite:** P1 is formally `CLOSED` per `P-TRACK_MASTER_EXECUTION_REGISTER.md` and the supplied GitHub Actions Run `49122995113` evidence.  
 **Compatibility boundary:** Preserve M1–M6 accepted behavior, V1–V13, tenant isolation/RLS, the frozen model and SQE, existing queue contracts, one backend JVM, one inference worker and at most one active GPU execution. V14 is not approved.
 
@@ -12,11 +12,11 @@ This document records the approved retry-policy baseline, source-verified behavi
 
 ### Existing behavior
 
-`PredictionRunEntity` defaults `attemptCount=0` and `maxAttempts=1` (`backend/src/main/java/com/somnisense/advanced/domain/PredictionRunEntity.java:125-132`). `InferenceOrchestrationService.enqueueRun()` constructs the run without overriding that limit (`backend/src/main/java/com/somnisense/advanced/service/InferenceOrchestrationService.java:517-530`). The queue only retries a transient exception when the claimed attempt count is below the run limit (`DurableInferenceQueueService.handleRunExecutionFailure`, `:503-539`). Thus the normal newly-created run is effectively one attempt.
+`PredictionRunEntity` defaults `attemptCount=0` and `maxAttempts=1` (`backend/src/main/java/com/somnisense/advanced/domain/PredictionRunEntity.java:125-132`). `InferenceOrchestrationService.enqueueRun()` constructs the run without overriding that limit (`backend/src/main/java/com/somnisense/advanced/service/InferenceOrchestrationService.java:517-530`). The queue only retries a transient exception when the claimed attempt count is below the run limit (`DurableInferenceQueueService.handleRunExecutionFailure`, `:503-595`). Thus the normal newly-created run is effectively one attempt.
 
 V13 supplies both counters and enforces `attempt_count <= max_attempts`; it defaults `max_attempts` to 1. Its trigger allows only `ROLE_system_admin` to change an existing run's limit (`V13__m5_patient_consent_durable_queue_and_gpu_leases.sql:275-308,379-381`). The normal enqueue path currently does not set the limit.
 
-Before P2-QB, the queue used an exception-type-only classifier; HTTP read timeout was excluded because cancelling the HTTP request does not prove Python stopped executing (`InferenceOrchestrationService.java:819-826`). P2-QB replaces that classifier with `InferenceRetryPolicy` and passes the orchestration phase. Current classification and verified service codes are recorded in §11. The approved rule is conservative: after dispatch, a 5xx or transport timeout is ambiguous unless the service contract proves execution did not start.
+Before P2-QB, the queue used an exception-type-only classifier; HTTP read timeout was excluded because cancelling the HTTP request does not prove Python stopped executing (`InferenceOrchestrationService.java:824-828`). P2-QB replaces that classifier with `InferenceRetryPolicy` and passes the orchestration phase. Current classification and verified service codes are recorded in §11. The approved rule is conservative: after dispatch, a 5xx or transport timeout is ambiguous unless the service contract proves execution did not start.
 
 ### Approved policy
 
@@ -260,14 +260,27 @@ Acceptance evidence must include exact test counts, Surefire reports, sanitized 
 
 ### Test execution evidence
 
-Command attempted with cached Maven 3.9.16 and the existing local dependency repository:
+#### GitHub Actions Clean-Runner Verification (Authoritative — `2026-12-13`)
 
-```powershell
-& 'C:\Users\LORD\.m2\wrapper\dists\apache-maven-3.9.16\0daed3be3ebd1c706f0e69e8b07c6b73f5cc4ea3dfce72a8d0ec2e849ca2ddb0\bin\mvn.cmd' -o '-Dmaven.repo.local=C:\Users\LORD\.m2\repository' -f backend/pom.xml '-Dtest=InferenceRetryPolicyTest,M5Stage3BDurableQueueUnitTest,M5Stage3CGpuLeaseUnitTest' test
-```
+- **Repository / Branch:** `lordsins000/somnisense-advanced` (`PRIVATE`), `p2/p2-qb-verification`
+- **Commit SHA:** `2e8c275865e7bb2e938e9c5088b76efd206003ee` (manual workflow `.github/workflows/p2-qb-verification.yml` registered on `main` at `76e0a57`)
+- **Workflow Run URL:** [`49130157795`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49130157795) (`status=completed`, `conclusion=success`)
+- **Tooling (both runners):** Temurin `25.0.5.1+2`, checksum-verified Apache Maven `3.9.16` (SHA-512 verified)
+- **Focused Maven selector (identical on both runners):** `-Dtest=InferenceRetryPolicyTest,M5Stage3BDurableQueueUnitTest,M5Stage3CGpuLeaseUnitTest test`
+- **Compilation (both runners):** `94` main source files + `30` test source files compiled cleanly (`BUILD SUCCESS`)
+- **Downloaded sanitized artifacts:** `backend/target/p2-qb-artifacts-49130157795/` (`p2-qb-windows-verification/`, `p2-qb-ubuntu-verification/`)
 
-One alternate command-line-only compiler invocation added `'-Dmaven.compiler.fork=true'` to the same command. It reproduced the JAR access exception; the Maven cache and project build configuration were not changed.
+| Runner / Job | Compile | `M5Stage3BDurableQueueUnitTest` | `M5Stage3CGpuLeaseUnitTest` | `InferenceRetryPolicyTest` | Total | Failures / Errors / Skipped |
+|---|---|---:|---:|---:|---:|---:|
+| `windows-latest` ([`151131137428`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49130157795/job/151131137428)) | `PASS` | `3/3` | `4/4` | `34/34` | **`41/41`** | `0 / 0 / 0` |
+| `ubuntu-latest` ([`151131137152`](https://github.com/lordsins000/somnisense-advanced/actions/runs/49130157795/job/151131137152)) | `PASS` | `3/3` | `4/4` | `34/34` | **`41/41`** | `0 / 0 / 0` |
 
-**Outcome:** the in-process run failed before test compilation on the Java 25 JAR-access exception. A forked javac run reported the same `AccessDeniedException`; after the P2-QB missing imports were corrected, forked main compilation emitted no Java source errors but still ended with the JAR ZipFileSystem exception. Test compilation then reported missing main classes because the failed main compilation had not populated its class output. Surefire did not run; zero tests executed and no valid test report exists. The JAR exists, has length 6,345 bytes, and a PowerShell read probe succeeded; its ACL showed inherited read/execute and user full control. This does not establish a JAR integrity defect or root cause. Cache repair/download was not attempted.
+- **Runtime safety boundary preserved:** `PredictionRunEntity.maxAttempts` remains **`1`**; enqueue construction, queue SQL, durable scheduling, and recovery transitions were not changed, and runtime retries remain disabled.
+- **Remaining P2-QC prerequisites (must be satisfied/approved before P2-QC implementation):**
+  1. Decide and qualify whether existing V13 `lease_expires_at` safely encodes durable `not_before` retry eligibility against V13 recovery/trigger/heartbeat semantics, or select immediate V13-bounded retry (V14 remains unapproved).
+  2. Select and failure-inject the P0 `NEW-5` canonical artifact promotion / DB finalization consistency protocol (`V1`–`V13` only) before increasing runtime attempts above `1`.
+  3. Define startup recovery / queue coalescing (`NEW-9`) and ambiguous-execution GPU lease expiry retry contracts (§4–§7, §10), and run `M5Stage3BDurableQueueIntegrationTest` in isolated CI/Testcontainers.
 
-**P2-QB verdict:** `BLOCKED` pending successful focused test execution. Do not infer compile correctness or acceptance from source inspection.
+*(Historical workstation note — superseded by `Run 49130157795`: earlier offline local Maven compilation attempts against `<user-profile>\.m2\repository` failed in `javac` on Windows `AccessDeniedException` closing `org\slf4j\jul-to-slf4j\2.0.20\jul-to-slf4j-2.0.20.jar`; the local cache was left untouched.)*
+
+**P2-QB verdict:** **COMPLETE (`PASS`)** — all P2-QB unit and classification requirements compile and pass `41/41` on clean `windows-latest` and `ubuntu-latest` GitHub-hosted runners with runtime `maxAttempts=1` unchanged. P2-QC and P2-QD remain unauthorized.
