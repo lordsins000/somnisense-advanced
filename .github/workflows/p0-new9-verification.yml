@@ -104,6 +104,7 @@ jobs:
           patterns = [
               (re.compile(r'(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+'), r'\1\2[REDACTED]'),
               (re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*'), 'Bearer [REDACTED]'),
+              (re.compile(r'(?i)\bBasic\s+[A-Za-z0-9+/=]+'), 'Basic [REDACTED]'),
               (re.compile(r'(?i)jdbc:[^\s]+'), 'jdbc:[REDACTED]'),
           ]
           def scrub(value):
