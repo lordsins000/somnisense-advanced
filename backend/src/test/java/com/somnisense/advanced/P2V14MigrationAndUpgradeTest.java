@@ -31,6 +31,7 @@ class P2V14MigrationAndUpgradeTest {
     private static final UUID TENANT_A = UUID.fromString("00000000-0000-4000-8000-0000000000a1");
     private static final UUID TENANT_B = UUID.fromString("00000000-0000-4000-8000-0000000000b1");
     private static final UUID SESS_A = UUID.fromString("21000000-0000-4000-8000-000000000001");
+    private static final UUID SESS_A_INF = UUID.fromString("21000000-0000-4000-8000-000000000003");
     private static final UUID SESS_B = UUID.fromString("21000000-0000-4000-8000-000000000002");
     private static final UUID RUN_V13_QUEUED = UUID.fromString("31000000-0000-4000-8000-000000000001");
     private static final UUID RUN_V13_COMPLETED = UUID.fromString("31000000-0000-4000-8000-000000000002");
@@ -104,7 +105,8 @@ class P2V14MigrationAndUpgradeTest {
                 st.execute("INSERT INTO patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES "
                         + "('" + patA + "', 'ADV_VFOUR_10001', 'MESA', '" + TENANT_A + "')");
                 st.execute("INSERT INTO recording_sessions (session_id, patient_id, tenant_id, owner_subject, duration_seconds, lifecycle_status, sync_contract, sync_slope, sync_intercept_s) VALUES "
-                        + "('" + SESS_A + "', '" + patA + "', '" + TENANT_A + "', 'v14_res', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0)");
+                        + "('" + SESS_A + "', '" + patA + "', '" + TENANT_A + "', 'v14_res', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0), "
+                        + "('" + SESS_A_INF + "', '" + patA + "', '" + TENANT_A + "', 'v14_res', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0)");
                 st.execute("""
                     INSERT INTO prediction_runs (
                         run_id, session_id, model_version_id, job_status, calibration_status,
@@ -117,7 +119,7 @@ class P2V14MigrationAndUpgradeTest {
                     """.formatted(
                         RUN_V13_QUEUED, SESS_A, modelId,
                         RUN_V13_COMPLETED, SESS_A, modelId, "e".repeat(64),
-                        RUN_V13_INFERRING, SESS_A, modelId));
+                        RUN_V13_INFERRING, SESS_A_INF, modelId));
             }
             bindContext(mig, TENANT_B, "ROLE_system_admin");
             try (Statement st = mig.createStatement()) {
