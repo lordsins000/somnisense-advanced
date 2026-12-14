@@ -105,6 +105,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
             "R7_Composite_Plus_FloorJump120s",
             "R0_Phase6A_Rail01"
     );
+    private static final int MAX_EXECUTOR_REJECTION_RETRIES = 8;
 
     private volatile OperationalMetrics operationalMetrics;
 
@@ -949,9 +950,29 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 slot.rerunRequested = false;
                 deferAttempt = slot.pendingBusyAttempt;
             }
+            if (heartbeatScheduler.isShutdown() || isExecutorShuttingDown()) {
+                TelemetryLog.warn(log, "QUEUE_DISPATCH_DEFERRED", "deferred", "EXECUTOR_SHUTDOWN_DEFERRED");
+                return;
+            }
+            if (deferAttempt >= MAX_EXECUTOR_REJECTION_RETRIES) {
+                TelemetryLog.warn(log, "QUEUE_DISPATCH_DEFERRED", "deferred", "EXECUTOR_REJECTION_CAP_REACHED");
+                return;
+            }
             TelemetryLog.warn(log, "QUEUE_DISPATCH_DEFERRED", "deferred", "EXECUTOR_QUEUE_SATURATED");
             scheduleBoundedBusyReschedule(tenantId, deferAttempt);
         }
+    }
+
+    private boolean isExecutorShuttingDown() {
+        if (inferenceExecutor instanceof org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor tpe) {
+            try {
+                var pool = tpe.getThreadPoolExecutor();
+                return pool.isShutdown() || pool.isTerminating() || pool.isTerminated();
+            } catch (IllegalStateException ex) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private void drainTenantQueueInternal(UUID tenantId, int busyAttempt, boolean clearTaskQueuedFlag) {

@@ -153,6 +153,7 @@ class P0New9CoalescingUnitTest {
             ReflectionTestUtils.setField(mv, "modelVersionId", UUID.randomUUID());
             lenient().when(modelRepo.findFirstByActiveForResearchTrueOrderByCreatedAtDesc()).thenReturn(Optional.of(mv));
             lenient().when(modelRepo.findByModelTag(any())).thenReturn(Optional.of(mv));
+            lenient().when(fastApiClient.isInferenceServiceReady()).thenReturn(true);
         }
 
         private PredictionRunEntity recordSavedRun(PredictionRunEntity entity) {
@@ -441,9 +442,9 @@ class P0New9CoalescingUnitTest {
             );
             assertThat(resp.jobStatus()).isEqualTo(DomainEnums.JobStatus.QUEUED);
 
-            // Wait for initial rejection + 8 bounded reschedules (= 9 total attempts, bounded — no infinite loop)
+            // Wait for initial rejection + 8 bounded reschedules (= 9 total attempts, capped — no infinite loop)
             waitUntil(() -> rejections.get() >= 9, 5000);
-            Thread.sleep(60L);
+            Thread.sleep(100L);
             assertThat(rejections.get()).isEqualTo(9);
             assertThat(h.saveHistory).allSatisfy(run -> {
                 assertThat(run.getJobStatus()).isEqualTo(DomainEnums.JobStatus.QUEUED);

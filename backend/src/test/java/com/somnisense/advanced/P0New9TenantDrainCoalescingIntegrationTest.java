@@ -553,7 +553,7 @@ class P0New9TenantDrainCoalescingIntegrationTest {
 
         try {
             InferenceOrchestrationService downOrchestrator = createOrchestrator(shutdownThenHealthy, queueService);
-            downOrchestrator.setBusyRetryBackoffMillis(5L, 10L);
+            downOrchestrator.setBusyRetryBackoffMillis(25L, 50L);
             Authentication auth = researcherAuth(resSub);
 
             UUID runId = DbContextHolder.runWithContext(
@@ -562,11 +562,12 @@ class P0New9TenantDrainCoalescingIntegrationTest {
                     () -> downOrchestrator.enqueueRun(sid, null, auth).runId()
             );
 
-            // Exhaust bounded busy reschedules (1 initial + 8 retries) while executor stays down
+            // Exhaust bounded busy reschedules (1 initial + 8 retries = 9) while executor stays down
             long deadline = System.currentTimeMillis() + 5_000L;
             while (rejections.get() < 9 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(15L);
             }
+            Thread.sleep(120L);
             assertThat(rejections.get()).isEqualTo(9);
 
             PredictionRunEntity stillQueued = DbContextHolder.runWithContext(
