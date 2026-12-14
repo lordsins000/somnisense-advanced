@@ -163,7 +163,7 @@ class P2V14DurableRetrySchedulingIntegrationTest {
         UUID patientId = UUID.randomUUID();
         UUID sessionId = UUID.randomUUID();
         UUID runId = UUID.randomUUID();
-        String pseudo = "ADV_V14_" + SEQ.incrementAndGet();
+        String pseudo = "ADV_VFOUR_" + SEQ.incrementAndGet();
         TransactionTemplate tx = new TransactionTemplate(txManager);
         String[] modelInfo = DbContextHolder.runWithContext(
                 DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "v14_admin",
@@ -440,7 +440,7 @@ class P2V14DurableRetrySchedulingIntegrationTest {
                 String calSha = seeded.modelInfo()[2].isBlank() ? "c".repeat(64) : seeded.modelInfo()[2];
                 String ok = """
                         {
-                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_V14","cohort_origin":"MESA",
+                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_VFOUR_90001","cohort_origin":"MESA",
                           "model_tag":"%s","bundle_id":"%s","bundle_sha256":"%s","calibrator_sha256":"%s",
                           "aggregation_policy":"paired_4fold","folds_executed":[0],"operating_regime":"MAXF1",
                           "hysteresis_used":{"smooth_s":1,"t_enter":0.5,"t_exit":0.3,"merge_gap_s":5,"min_dur_s":10.0},

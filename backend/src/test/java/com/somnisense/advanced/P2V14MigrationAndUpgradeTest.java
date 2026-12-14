@@ -97,8 +97,8 @@ class P2V14MigrationAndUpgradeTest {
                 UUID patA = UUID.randomUUID();
                 UUID patB = UUID.randomUUID();
                 st.execute("INSERT INTO patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES "
-                        + "('" + patA + "', 'ADV_V14_10001', 'MESA', '" + TENANT_A + "'), "
-                        + "('" + patB + "', 'ADV_V14_10002', 'MESA', '" + TENANT_B + "')");
+                        + "('" + patA + "', 'ADV_VFOUR_10001', 'MESA', '" + TENANT_A + "'), "
+                        + "('" + patB + "', 'ADV_VFOUR_10002', 'MESA', '" + TENANT_B + "')");
                 st.execute("INSERT INTO recording_sessions (session_id, patient_id, tenant_id, owner_subject, duration_seconds, lifecycle_status, sync_contract, sync_slope, sync_intercept_s) VALUES "
                         + "('" + SESS_A + "', '" + patA + "', '" + TENANT_A + "', 'v14_res', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0), "
                         + "('" + SESS_B + "', '" + patB + "', '" + TENANT_B + "', 'v14_res_b', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0)");
