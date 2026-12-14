@@ -301,12 +301,12 @@ class P2QdRecoveryAndFencingIntegrationTest {
 
     private int countAuditActions(UUID tenantId, String actionType) {
         TransactionTemplate tx = new TransactionTemplate(txManager);
-        return Boolean.TRUE.equals(false) ? 0 : DbContextHolder.runWithContext(
+        return DbContextHolder.runWithContext(
                 DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "qd_admin",
                         Set.of("ROLE_system_admin"), "somnisense-local-dev", "qd_admin"),
                 () -> tx.execute(s -> {
                     Integer c = jdbcTemplate.queryForObject(
-                            "SELECT count(*) FROM public.audit_events WHERE action_type = ?",
+                            "SELECT count(*) FROM public.audit_logs WHERE action_type = ?",
                             Integer.class,
                             actionType
                     );
@@ -799,13 +799,16 @@ class P2QdRecoveryAndFencingIntegrationTest {
         Seeded cleanRun2 = seedRunInTenant(tenant, false, 1, 0L);
 
         AtomicInteger inferCalls = new AtomicInteger(0);
+        List<String> executedRunIds = new java.util.concurrent.CopyOnWriteArrayList<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/v1/infer", ex -> {
             inferCalls.incrementAndGet();
             try {
                 JsonNode reqJson = objectMapper.readTree(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                String reqRunId = reqJson.get("run_id").asString();
+                executedRunIds.add(reqRunId);
                 String ok = writeValidSuccessResponseJson(
-                        reqJson.get("run_id").asString(),
+                        reqRunId,
                         reqJson.get("session_id").asString(),
                         reqJson.get("output_npz_uri").asString(),
                         cleanRun2.modelInfo()
@@ -873,6 +876,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
             }
             assertThat(row2.get("job_status")).isEqualTo("COMPLETED");
             assertThat(inferCalls.get()).isEqualTo(1);
+            assertThat(executedRunIds).containsExactly(cleanRun2.runId().toString());
         } finally {
             if (child != null && child.isAlive()) child.destroyForcibly();
             if (orchestrator != null) orchestrator.shutdownHeartbeatScheduler();
@@ -1026,6 +1030,11 @@ class P2QdRecoveryAndFencingIntegrationTest {
             assertThatThrownBy(orchestrator::recoverOrphanedRunsOnStartup)
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("already executed");
+
+            // Clean up Tenant B's queued run so later recovery-all-tenants tests start with clean queues
+            var cleanupB = queueService.claimNextQueuedRun(tenantB, "cleanup-worker-b", Duration.ofSeconds(10)).orElseThrow();
+            queueService.handleRunExecutionFailure(cleanupB, new IllegalStateException("test-cleanup"),
+                    InferenceRetryPolicy.ExecutionPhase.BEFORE_DISPATCH);
         } finally {
             orchestrator.shutdownHeartbeatScheduler();
         }
