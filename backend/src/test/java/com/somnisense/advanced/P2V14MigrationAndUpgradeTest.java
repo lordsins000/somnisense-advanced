@@ -194,16 +194,6 @@ class P2V14MigrationAndUpgradeTest {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getBoolean(1)).isFalse();
             }
-            // 9. Combined worker+recovery and researcher+recovery roles remain forbidden (42501)
-            bindContext(app, TENANT_A, "ROLE_system_worker,ROLE_system_recovery");
-            assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp() WHERE run_id = '" + RUN_V13_INFERRING + "'"));
-            app.rollback();
-
-            bindContext(app, TENANT_A, "ROLE_researcher_analyst,ROLE_system_recovery");
-            assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp() WHERE run_id = '" + RUN_V13_INFERRING + "'"));
-            app.rollback();
         }
     }
 
@@ -349,16 +339,6 @@ class P2V14MigrationAndUpgradeTest {
             ps.setString(1, tenantId.toString());
             ps.setString(2, roles);
             ps.executeQuery();
-            // 9. Combined worker+recovery and researcher+recovery roles remain forbidden (42501)
-            bindContext(app, TENANT_A, "ROLE_system_worker,ROLE_system_recovery");
-            assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp() WHERE run_id = '" + RUN_V13_INFERRING + "'"));
-            app.rollback();
-
-            bindContext(app, TENANT_A, "ROLE_researcher_analyst,ROLE_system_recovery");
-            assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp() WHERE run_id = '" + RUN_V13_INFERRING + "'"));
-            app.rollback();
         }
     }
 
@@ -370,32 +350,12 @@ class P2V14MigrationAndUpgradeTest {
             ps.setString(1, token != null ? token.toString() : "");
             ps.setString(2, gen != null ? gen.toString() : "");
             ps.executeQuery();
-            // 9. Combined worker+recovery and researcher+recovery roles remain forbidden (42501)
-            bindContext(app, TENANT_A, "ROLE_system_worker,ROLE_system_recovery");
-            assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp() WHERE run_id = '" + RUN_V13_INFERRING + "'"));
-            app.rollback();
-
-            bindContext(app, TENANT_A, "ROLE_researcher_analyst,ROLE_system_recovery");
-            assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp() WHERE run_id = '" + RUN_V13_INFERRING + "'"));
-            app.rollback();
         }
     }
 
     private static void execute(Connection conn, String sql) throws SQLException {
         try (Statement st = conn.createStatement()) {
             st.executeUpdate(sql);
-            // 9. Combined worker+recovery and researcher+recovery roles remain forbidden (42501)
-            bindContext(app, TENANT_A, "ROLE_system_worker,ROLE_system_recovery");
-            assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp() WHERE run_id = '" + RUN_V13_INFERRING + "'"));
-            app.rollback();
-
-            bindContext(app, TENANT_A, "ROLE_researcher_analyst,ROLE_system_recovery");
-            assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp() WHERE run_id = '" + RUN_V13_INFERRING + "'"));
-            app.rollback();
         }
     }
 

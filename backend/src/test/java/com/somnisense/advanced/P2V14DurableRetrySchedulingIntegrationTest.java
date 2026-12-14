@@ -344,7 +344,7 @@ class P2V14DurableRetrySchedulingIntegrationTest {
                 new ApiExceptions.ChecksumMismatchException("bad sha"),
                 new ApiExceptions.InvalidStreamException("corrupt input"),
                 new ApiExceptions.UpstreamInferenceException(HttpStatus.BAD_GATEWAY, "INFERENCE_AUTH_FAILED", "auth"),
-                new FastApiInferenceClient.InferenceReadTimeoutException("read timeout after post", null),
+                new FastApiInferenceClient.InferenceReadTimeoutException("read timeout after post"),
                 new DataAccessResourceFailureException("db error")
         );
         for (Throwable ex : nonRetryables) {
