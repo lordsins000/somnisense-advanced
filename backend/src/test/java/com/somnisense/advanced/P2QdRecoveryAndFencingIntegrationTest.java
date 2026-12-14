@@ -103,7 +103,7 @@ import tools.jackson.databind.ObjectMapper;
 class P2QdRecoveryAndFencingIntegrationTest {
 
     private static final UUID ADMIN_USER_ID = UUID.randomUUID();
-    private static final AtomicInteger SEQ = new AtomicInteger(100);
+    private static final AtomicInteger SEQ = new AtomicInteger(95000);
     private static final String APP_USER = "somnisense_app";
     private static final String APP_PASS = "p2qd_app_pwd";
 
@@ -346,7 +346,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
         String calSha = modelInfo[2].isBlank() ? "c".repeat(64) : modelInfo[2];
         return """
                 {
-                  "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_PQDR_101","cohort_origin":"MESA",
+                  "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_PQDR_95001","cohort_origin":"MESA",
                   "model_tag":"%s","bundle_id":"%s","bundle_sha256":"%s","calibrator_sha256":"%s",
                   "aggregation_policy":"paired_4fold","folds_executed":[0],"operating_regime":"MAXF1",
                   "hysteresis_used":{"smooth_s":1,"t_enter":0.5,"t_exit":0.3,"merge_gap_s":5,"min_dur_s":10.0},
