@@ -405,29 +405,44 @@ class P2QeConsolidatedIntegrationFailureTest {
         UUID sidB1 = createReadySessionViaMvc(resBJwt, tenantB, "ADV_PQE_" + PSEUDONYM_SEQ.incrementAndGet());
         UUID sidB2 = createReadySessionViaMvc(resBJwt, tenantB, "ADV_PQE_" + PSEUDONYM_SEQ.incrementAndGet());
 
-        ThreadPoolTaskExecutor bounded = newBoundedExecutor("pqe-s145-");
-        FastApiInferenceClient clientSpy = spy(fastApiClient);
+        ThreadPoolTaskExecutor orchAExec = newBoundedExecutor("pqe-s145a-");
+        ThreadPoolTaskExecutor bounded = newBoundedExecutor("pqe-s145b-");
         AtomicBoolean failB1FirstAttempt = new AtomicBoolean(false);
         AtomicReference<UUID> b1RunIdRef = new AtomicReference<>();
         AtomicInteger b1ConnectFailCount = new AtomicInteger();
 
         // Fail Run B1 attempt 1 cleanly BEFORE dispatch after GPU busy + readiness checks have already passed
-        doAnswer(inv -> {
-            FastApiInferenceClient.FastApiInferRequest req = inv.getArgument(0);
-            if (b1RunIdRef.get() != null
-                    && b1RunIdRef.get().equals(req.run_id())
-                    && failB1FirstAttempt.compareAndSet(true, false)) {
-                b1ConnectFailCount.incrementAndGet();
-                throw new FastApiInferenceClient.InferenceConnectException("Simulated pre-dispatch connect failure");
+        RestClient plainRest = RestClient.builder().baseUrl("http://127.0.0.1:" + fastApiPort).build();
+        AppProperties localInfProps = new AppProperties(
+                appProperties.storage(),
+                appProperties.security(),
+                new AppProperties.AsyncProperties(1, 1, 2, 300),
+                new AppProperties.InferenceProperties(true, "http://127.0.0.1:" + fastApiPort, TEST_INTERNAL_TOKEN, 2, 10)
+        );
+        FastApiInferenceClient testClient = new FastApiInferenceClient(plainRest, localInfProps, objectMapper) {
+            @Override
+            public FastApiInferResponse inferWithGpuLease(
+                    FastApiInferRequest req,
+                    UUID gpuLeaseToken,
+                    Long gpuFencingGeneration
+            ) {
+                if (b1RunIdRef.get() != null
+                        && b1RunIdRef.get().equals(req.run_id())
+                        && failB1FirstAttempt.compareAndSet(true, false)) {
+                    b1ConnectFailCount.incrementAndGet();
+                    throw new InferenceConnectException("Simulated pre-dispatch connect failure");
+                }
+                return super.inferWithGpuLease(req, gpuLeaseToken, gpuFencingGeneration);
             }
-            return inv.callRealMethod();
-        }).when(clientSpy).inferWithGpuLease(any(), any(), any(Long.class));
+        };
 
         // Use deterministic ~450ms V14 retry delay so we can enqueue Run B2 before next_attempt_at elapses
         queueService.setRetryPolicy(new InferenceRetryPolicy(Clock.systemUTC(), bound -> Math.min(bound - 1, 450L)));
 
         try {
-            InferenceOrchestrationService orch = createOrchestrator(bounded, queueService, gpuLeaseService, clientSpy);
+            // Separate worker instance holds primary_cuda_gpu for Tenant A while orch runs Tenant B (real cross-worker GPU_LEASE_BUSY!)
+            InferenceOrchestrationService orchA = createOrchestrator(orchAExec, queueService, gpuLeaseService, fastApiClient);
+            InferenceOrchestrationService orch = createOrchestrator(bounded, queueService, gpuLeaseService, testClient);
             orch.setBusyRetryBackoffMillis(40L, 80L);
 
             // 1. Hold Tenant A inside /infer so Tenant B hits real PostgreSQL GPU_LEASE_BUSY (Scenario 4)
@@ -437,32 +452,34 @@ class P2QeConsolidatedIntegrationFailureTest {
             NEXT_INFER_RELEASE_LATCH.set(releaseA);
 
             int genStart = OBSERVED_GPU_FENCING_GENS.size();
-            UUID runAId = enqueueDirect(orch, tenantA, sidA, resASub);
+            UUID runAId = enqueueDirect(orchA, tenantA, sidA, resASub);
             assertThat(aInInfer.await(10, TimeUnit.SECONDS)).isTrue();
 
-            // Pre-enable max_attempts=3 cleanly via B1 run once seeded, or hold readiness down when GPU frees (Scenario 5)
-            READINESS_503_REMAINING.set(2);
+            // Enqueue B1 while Tenant A holds primary_cuda_gpu -> Tenant B enters drain and hits real GPU_LEASE_BUSY!
             failB1FirstAttempt.set(true);
             UUID runB1Id = enqueueDirect(orch, tenantB, sidB1, resBSub);
             b1RunIdRef.set(runB1Id);
             setRunMaxAttempts(tenantB, runB1Id, 3);
 
             // Allow Run B1 enough time while GPU is busy to confirm zero failure & zero attempt consumption
-            Thread.sleep(100L);
+            Thread.sleep(140L);
             RunSnapshot midBusy = readRunSnapshot(tenantB, runB1Id);
             assertThat(midBusy.status()).isEqualTo("QUEUED");
             assertThat(midBusy.attemptCount()).isZero();
             assertThat(midBusy.errorCode()).isNull();
 
-            // Release Tenant A -> Run B1 next acquires GPU, hits READINESS 503 twice (releases unused GPU), then attempts B1 and hits pre-dispatch ConnectException!
+            // Arm READINESS 503 x 2 right as Tenant A finishes -> Run B1 next acquires GPU, hits READINESS 503 (releases GPU), then connects & fails!
+            READINESS_503_REMAINING.set(2);
             releaseA.countDown();
             waitForRunCompleted(tenantA, runAId, 10_000L);
 
             // Wait until Run B1 has failed attempt 1 transiently -> V14 atomic requeue with next_attempt_at set & worker_lease_token=NULL
+            AtomicReference<RunSnapshot> lastB1 = new AtomicReference<>();
             waitUntil(() -> {
                 RunSnapshot s = readRunSnapshot(tenantB, runB1Id);
+                lastB1.set(s);
                 return s.attemptCount() == 1 && "QUEUED".equals(s.status()) && s.nextAttemptAtNotNull();
-            }, 10_000L);
+            }, 10_000L, () -> "runB1Id=" + runB1Id + " last=" + lastB1.get() + " connectFails=" + b1ConnectFailCount.get());
 
             RunSnapshot afterTransient = readRunSnapshot(tenantB, runB1Id);
             assertThat(b1ConnectFailCount.get()).isEqualTo(1);
@@ -495,6 +512,7 @@ class P2QeConsolidatedIntegrationFailureTest {
             );
             assertThat(crossRead).isEmpty();
         } finally {
+            orchAExec.shutdown();
             bounded.shutdown();
         }
     }
@@ -612,6 +630,8 @@ class P2QeConsolidatedIntegrationFailureTest {
         grantResearcherMembership(adminJwt, tenantC, resSub);
 
         UUID sid = createReadySessionViaMvc(resJwt, tenantC, "ADV_PQE_" + PSEUDONYM_SEQ.incrementAndGet());
+        UUID sidRetry = createReadySessionViaMvc(resJwt, tenantC, "ADV_PQE_" + PSEUDONYM_SEQ.incrementAndGet());
+        UUID sidPrevOk = createReadySessionViaMvc(resJwt, tenantC, "ADV_PQE_" + PSEUDONYM_SEQ.incrementAndGet());
 
         // Fast-timeout client (250ms read timeout) against slow /infer (950ms)
         JdkClientHttpRequestFactory rf = new JdkClientHttpRequestFactory(
@@ -629,15 +649,27 @@ class P2QeConsolidatedIntegrationFailureTest {
                 objectMapper
         );
         ThreadPoolTaskExecutor bounded = newBoundedExecutor("pqe-s6-");
+        CountDownLatch releaseInfer = new CountDownLatch(1);
 
         try {
+            // Prepare sidPrevOk with an initial COMPLETED run so same-session eligibility stays preserved when a later run fails
+            MvcResult okFirstRes = mockMvc.perform(post("/api/v1/sessions/" + sidPrevOk + "/runs")
+                            .header("Authorization", "Bearer " + resJwt)
+                            .header("X-Tenant-ID", tenantC.toString())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"operatingRegime\":\"MAXF1\",\"calibrationStatus\":\"CALIBRATED_TRAIN_ONLY\",\"applyQualitySafetyRules\":true}"))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+            UUID prevOkRunId = UUID.fromString(
+                    objectMapper.readTree(okFirstRes.getResponse().getContentAsString()).get("runId").asString());
+            waitForRunCompleted(tenantC, prevOkRunId, 10_000L);
+
             InferenceOrchestrationService timeoutOrch =
                     createOrchestrator(bounded, queueService, gpuLeaseService, timeoutClient);
             timeoutOrch.setHeartbeatPolicyForTesting(
                     Duration.ofMillis(50), Duration.ofSeconds(15), Duration.ofMillis(100), 1, Duration.ofMillis(20));
 
             CountDownLatch inferStarted = new CountDownLatch(1);
-            CountDownLatch releaseInfer = new CountDownLatch(1);
             NEXT_INFER_ENTERED_LATCH.set(inferStarted);
             NEXT_INFER_RELEASE_LATCH.set(releaseInfer);
             INFER_SLEEP_MS.set(50L);
@@ -662,9 +694,17 @@ class P2QeConsolidatedIntegrationFailureTest {
             assertThat(retainedGpu.leaseToken()).isNotNull();
             assertThat(gpuLeaseService.tryAcquire(tenantC, "overlap-worker", Duration.ofSeconds(30))).isEmpty();
 
-            // User-initiated retry via live HTTP POST /runs creates a brand-new runId (never reuses failed run1Id)
+            // DurableInferenceQueueService.markSessionFailedIfNoRemainingWork transitions sole-failed-run session sid -> FAILED (409 SESSION_NOT_ELIGIBLE)
+            mockMvc.perform(post("/api/v1/sessions/" + sid + "/runs")
+                            .header("Authorization", "Bearer " + resJwt)
+                            .header("X-Tenant-ID", tenantC.toString())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"operatingRegime\":\"MAXF1\",\"calibrationStatus\":\"CALIBRATED_TRAIN_ONLY\",\"applyQualitySafetyRules\":true}"))
+                    .andExpect(status().isConflict());
+
+            // User-initiated retry on a fresh eligible session creates a brand-new runId while deferring cleanly behind retained GPU lease
             liveOrchestrationService.setBusyRetryBackoffMillis(60L, 120L);
-            MvcResult userRetryRes = mockMvc.perform(post("/api/v1/sessions/" + sid + "/runs")
+            MvcResult userRetryRes = mockMvc.perform(post("/api/v1/sessions/" + sidRetry + "/runs")
                             .header("Authorization", "Bearer " + resJwt)
                             .header("X-Tenant-ID", tenantC.toString())
                             .contentType(MediaType.APPLICATION_JSON)
@@ -685,8 +725,22 @@ class P2QeConsolidatedIntegrationFailureTest {
             assertThat(run2Done.errorCode()).isNull();
             assertThat(gpuLeaseService.inspectCurrentLease(tenantC).fencingGeneration()).isGreaterThan(genBefore);
             assertThat(readRunSnapshot(tenantC, run1Id).status()).isEqualTo("FAILED");
+
+            // Also verify same-session user-initiated retry on sidPrevOk (where a prior run already succeeded) creates another distinct runId and completes!
+            MvcResult prevOkSecondRes = mockMvc.perform(post("/api/v1/sessions/" + sidPrevOk + "/runs")
+                            .header("Authorization", "Bearer " + resJwt)
+                            .header("X-Tenant-ID", tenantC.toString())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"operatingRegime\":\"MAXF1\",\"calibrationStatus\":\"CALIBRATED_TRAIN_ONLY\",\"applyQualitySafetyRules\":true}"))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+            UUID prevOkRun2Id = UUID.fromString(
+                    objectMapper.readTree(prevOkSecondRes.getResponse().getContentAsString()).get("runId").asString());
+            assertThat(prevOkRun2Id).isNotEqualTo(prevOkRunId);
+            assertThat(waitForRunCompleted(tenantC, prevOkRun2Id, 15_000L).errorCode()).isNull();
             assertThat(MAX_OBSERVED_CONCURRENT_INFER.get()).isEqualTo(1);
         } finally {
+            releaseInfer.countDown();
             bounded.shutdown();
         }
     }
@@ -933,15 +987,15 @@ class P2QeConsolidatedIntegrationFailureTest {
                             UUID.class, TEST_MODEL_TAG);
                     jdbcTemplate.update("""
                             INSERT INTO public.prediction_runs (
-                              run_id, tenant_id, session_id, model_version_id, job_status, calibration_status,
+                              run_id, session_id, model_version_id, job_status, calibration_status,
                               sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules,
                               calibrator_sha256, hysteresis_params, attempt_count, max_attempts, fencing_generation
                             ) VALUES (
-                              ?, ?, ?, ?, 'QUEUED', 'CALIBRATED_TRAIN_ONLY',
+                              ?, ?, ?, 'QUEUED', 'CALIBRATED_TRAIN_ONLY',
                               'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', TRUE,
                               ?, '{}'::jsonb, 0, ?, 0
                             )
-                            """, runId, tenantId, sessionId, mvId, "c".repeat(64), maxAttempts);
+                            """, runId, sessionId, mvId, "c".repeat(64), maxAttempts);
                 })
         );
         return runId;
@@ -958,17 +1012,17 @@ class P2QeConsolidatedIntegrationFailureTest {
                             UUID.class, TEST_MODEL_TAG);
                     jdbcTemplate.update("""
                             INSERT INTO public.prediction_runs (
-                              run_id, tenant_id, session_id, model_version_id, job_status, calibration_status,
+                              run_id, session_id, model_version_id, job_status, calibration_status,
                               sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules,
                               calibrator_sha256, hysteresis_params, attempt_count, max_attempts, fencing_generation,
                               next_attempt_at, error_code
                             ) VALUES (
-                              ?, ?, ?, ?, 'QUEUED', 'CALIBRATED_TRAIN_ONLY',
+                              ?, ?, ?, 'QUEUED', 'CALIBRATED_TRAIN_ONLY',
                               'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', TRUE,
                               ?, '{}'::jsonb, 1, ?, 1,
                               NOW() + (? * INTERVAL '1 millisecond'), 'INFERENCE_CONNECT_FAILED'
                             )
-                            """, runId, tenantId, sessionId, mvId, "c".repeat(64), maxAttempts, delayMillis);
+                            """, runId, sessionId, mvId, "c".repeat(64), maxAttempts, delayMillis);
                 })
         );
         return runId;
@@ -1214,12 +1268,20 @@ class P2QeConsolidatedIntegrationFailureTest {
     }
 
     private static void waitUntil(java.util.function.BooleanSupplier cond, long timeoutMs) throws InterruptedException {
+        waitUntil(cond, timeoutMs, () -> "Condition remained false after " + timeoutMs + "ms");
+    }
+
+    private static void waitUntil(
+            java.util.function.BooleanSupplier cond,
+            long timeoutMs,
+            java.util.function.Supplier<String> diag
+    ) throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
             if (cond.getAsBoolean()) return;
             Thread.sleep(25L);
         }
-        assertThat(cond.getAsBoolean()).isTrue();
+        assertThat(cond.getAsBoolean()).withFailMessage(diag).isTrue();
     }
 
     private static void assertStrictlyIncreasing(List<Long> values) {
