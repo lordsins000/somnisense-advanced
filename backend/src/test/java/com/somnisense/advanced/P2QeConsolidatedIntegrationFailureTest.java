@@ -436,8 +436,8 @@ class P2QeConsolidatedIntegrationFailureTest {
             }
         };
 
-        // Use deterministic ~450ms V14 retry delay so we can enqueue Run B2 before next_attempt_at elapses
-        queueService.setRetryPolicy(new InferenceRetryPolicy(Clock.systemUTC(), bound -> Math.min(bound - 1, 450L)));
+        // Use deterministic 600ms (in nanoseconds) V14 retry delay so we can enqueue Run B2 before next_attempt_at elapses
+        queueService.setRetryPolicy(new InferenceRetryPolicy(Clock.systemUTC(), bound -> Math.min(bound - 1, Duration.ofMillis(600).toNanos())));
 
         try {
             // Separate worker instance holds primary_cuda_gpu for Tenant A while orch runs Tenant B (real cross-worker GPU_LEASE_BUSY!)
