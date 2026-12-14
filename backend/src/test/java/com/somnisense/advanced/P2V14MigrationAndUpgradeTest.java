@@ -309,7 +309,7 @@ class P2V14MigrationAndUpgradeTest {
 
             bindContext(app, TENANT_A, "ROLE_system_recovery");
             assertSqlState("42501", () -> execute(app,
-                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp(), next_attempt_at = NULL WHERE run_id = '" + RUN_V13_INFERRING + "'"));
+                    "UPDATE public.prediction_runs SET job_status = 'FAILED', error_code = 'ORPHANED_BY_RESTART', completed_at = clock_timestamp(), next_attempt_at = NULL WHERE run_id = '" + RUN_V13_QUEUED + "'"));
             app.rollback();
 
             // 8. Tenant RLS blocks Tenant A worker from viewing or updating Tenant B's run
