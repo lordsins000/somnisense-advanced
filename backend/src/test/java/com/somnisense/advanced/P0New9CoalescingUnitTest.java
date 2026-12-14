@@ -30,6 +30,7 @@ import com.somnisense.advanced.security.DbExecutionContext;
 import com.somnisense.advanced.service.AuditService;
 import com.somnisense.advanced.service.DurableInferenceQueueService;
 import com.somnisense.advanced.service.FastApiInferenceClient;
+import com.somnisense.advanced.service.GpuResourceLeaseService;
 import com.somnisense.advanced.service.InferenceOrchestrationService;
 import com.somnisense.advanced.service.StreamValidator;
 import com.somnisense.advanced.storage.BlobStoragePort;
@@ -501,6 +502,138 @@ class P0New9CoalescingUnitTest {
                     assertThat(run.getErrorCode()).isEqualTo("EXECUTOR_QUEUE_FULL");
                 });
         verify(h.queueService, never()).discoverActiveTenants();
+    }
+
+    @Test
+    void gpuBusyExitPreservesConcurrentRescheduleTimerWakeupWhenTimerFiresBeforeDrainingCleared() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        ExecutorService singleExec = Executors.newSingleThreadExecutor();
+        TaskExecutor exec = singleExec::execute;
+
+        try {
+            UnitHarness h = new UnitHarness(tempDir, exec, true);
+            GpuResourceLeaseService gpuLease = mock(GpuResourceLeaseService.class);
+            h.service.setGpuLeaseService(gpuLease);
+            h.service.setBusyRetryBackoffMillis(120L, 120L);
+
+            UUID sid1 = h.registerSessionWithAssets(tenantId, "ADV_GPUW_10001");
+            UUID sid2 = h.registerSessionWithAssets(tenantId, "ADV_GPUW_10002");
+
+            CountDownLatch inSecondGpuBusy = new CountDownLatch(1);
+            CountDownLatch releaseSecondGpuBusy = new CountDownLatch(1);
+            CountDownLatch thirdTryReached = new CountDownLatch(1);
+            AtomicInteger tryCount = new AtomicInteger();
+
+            when(h.queueService.hasClaimableQueuedRuns(tenantId)).thenReturn(true, true, true, false);
+            when(h.queueService.findNextDelayedRetryWait(tenantId)).thenReturn(Optional.empty());
+            when(h.queueService.claimNextQueuedRun(eq(tenantId), any(), any())).thenReturn(Optional.empty());
+            when(gpuLease.tryAcquire(eq(tenantId), any(), any())).thenAnswer(inv -> {
+                int c = tryCount.incrementAndGet();
+                if (c == 1) {
+                    // Drain 1 defers GPU_LEASE_BUSY and leaves busy-reschedule timer #1 pending (~40ms)
+                    return Optional.empty();
+                }
+                if (c == 2) {
+                    // Drain 2 (triggered by enqueueRun #2 before timer #1 fires) pauses until timer #1 fires!
+                    inSecondGpuBusy.countDown();
+                    await(releaseSecondGpuBusy, 5);
+                    return Optional.empty();
+                }
+                thirdTryReached.countDown();
+                return Optional.of(new GpuResourceLeaseService.GpuLeaseHandle(
+                        tenantId, "unit-owner", UUID.randomUUID(), c, Instant.now(), Instant.now().plusSeconds(60)));
+            });
+
+            Authentication auth = researcherAuth("gpu_race_res");
+            // 1. Trigger Drain 1 -> GPU_LEASE_BUSY schedules timer #1 (~40ms)
+            DbContextHolder.runWithContext(
+                    DbExecutionContext.authenticatedUser(tenantId, UUID.randomUUID(), "gpu_race_res",
+                            Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "gpu_race_res"),
+                    () -> h.service.enqueueRun(sid1, null, auth)
+            );
+            waitUntil(() -> tryCount.get() >= 1, 5000);
+
+            // 2. Immediately enqueue Run #2 before timer #1 fires -> enters Drain 2 while timer #1 is pending
+            DbContextHolder.runWithContext(
+                    DbExecutionContext.authenticatedUser(tenantId, UUID.randomUUID(), "gpu_race_res",
+                            Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "gpu_race_res"),
+                    () -> h.service.enqueueRun(sid2, null, auth)
+            );
+            assertThat(inSecondGpuBusy.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // 3. Sleep past timer #1 delay (120ms) so timer #1 fires while Drain 2 is still in tryAcquire (sets rerunRequested=true)
+            Thread.sleep(180L);
+            releaseSecondGpuBusy.countDown();
+
+            // 4. Drain 2 clears slot.draining BEFORE rescheduling and observes rerunRequested == true -> schedules timer #2 -> try #3 runs!
+            assertThat(thirdTryReached.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(tryCount.get()).isGreaterThanOrEqualTo(3);
+            h.service.shutdownHeartbeatScheduler();
+        } finally {
+            singleExec.shutdownNow();
+        }
+    }
+
+    @Test
+    void tenGpuBusyDefersFollowedByExecutorRejectionDoesNotHitRejectionCapAndRecovers() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        ExecutorService backing = Executors.newSingleThreadExecutor();
+        AtomicBoolean rejectOnce = new AtomicBoolean(false);
+        AtomicInteger rejections = new AtomicInteger();
+        AtomicInteger submissions = new AtomicInteger();
+        TaskExecutor selectiveExecutor = runnable -> {
+            if (rejectOnce.compareAndSet(true, false)) {
+                rejections.incrementAndGet();
+                throw new TaskRejectedException("Transient executor saturation after 10 GPU-busy defers");
+            }
+            submissions.incrementAndGet();
+            backing.execute(runnable);
+        };
+
+        try {
+            UnitHarness h = new UnitHarness(tempDir, selectiveExecutor, true);
+            GpuResourceLeaseService gpuLease = mock(GpuResourceLeaseService.class);
+            h.service.setGpuLeaseService(gpuLease);
+            h.service.setBusyRetryBackoffMillis(25L, 25L);
+
+            UUID sid = h.registerSessionWithAssets(tenantId, "ADV_CONFL_10001");
+            CountDownLatch completedPass = new CountDownLatch(1);
+            AtomicInteger tryCount = new AtomicInteger();
+
+            when(h.queueService.hasClaimableQueuedRuns(tenantId)).thenReturn(true);
+            when(h.queueService.findNextDelayedRetryWait(tenantId)).thenReturn(Optional.empty());
+            when(h.queueService.claimNextQueuedRun(eq(tenantId), any(), any())).thenAnswer(inv -> {
+                completedPass.countDown();
+                return Optional.empty();
+            });
+            when(gpuLease.tryAcquire(eq(tenantId), any(), any())).thenAnswer(inv -> {
+                int c = tryCount.incrementAndGet();
+                if (c == 10) {
+                    // Right after 10th GPU-busy defer schedules dispatch #11, arm 1 transient TaskRejectedException
+                    rejectOnce.set(true);
+                }
+                if (c <= 10) {
+                    return Optional.empty();
+                }
+                return Optional.of(new GpuResourceLeaseService.GpuLeaseHandle(
+                        tenantId, "unit-owner", UUID.randomUUID(), c, Instant.now(), Instant.now().plusSeconds(60)));
+            });
+
+            Authentication auth = researcherAuth("confl_res");
+            DbContextHolder.runWithContext(
+                    DbExecutionContext.authenticatedUser(tenantId, UUID.randomUUID(), "confl_res",
+                            Set.of("ROLE_researcher_analyst"), "somnisense-local-dev", "confl_res"),
+                    () -> h.service.enqueueRun(sid, null, auth)
+            );
+
+            assertThat(completedPass.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(rejections.get()).isEqualTo(1);
+            assertThat(tryCount.get()).isGreaterThanOrEqualTo(11);
+            assertThat(submissions.get()).isGreaterThanOrEqualTo(11);
+            h.service.shutdownHeartbeatScheduler();
+        } finally {
+            backing.shutdownNow();
+        }
     }
 
     private static Authentication researcherAuth(String subject) {
