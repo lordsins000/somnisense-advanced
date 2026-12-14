@@ -206,6 +206,8 @@ class P0New9CoalescingUnitTest {
             ReflectionTestUtils.setField(qc, "qcId", UUID.randomUUID());
 
             lenient().when(sessionRepo.findById(sessionId)).thenReturn(Optional.of(session));
+            lenient().when(sessionRepo.findWithPatientBySessionId(sessionId)).thenReturn(Optional.of(session));
+            lenient().when(sessionRepo.findLockedBySessionId(sessionId)).thenReturn(Optional.of(session));
             lenient().when(streamRepo.findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId))
                     .thenReturn(List.of(wavAsset, csvAsset));
             lenient().when(streamRepo.findBySession_SessionIdAndStreamKind(sessionId, DomainEnums.StreamKind.RAW_AUDIO_WAV))
