@@ -90,23 +90,21 @@ class P2V14MigrationAndUpgradeTest {
 
             mig.setAutoCommit(false);
             bindContext(mig, TENANT_A, "ROLE_system_admin");
+            UUID patA = UUID.randomUUID();
+            UUID patB = UUID.randomUUID();
+            UUID modelId;
             try (Statement st = mig.createStatement()) {
                 st.execute("INSERT INTO tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES "
                         + "('" + TENANT_A + "', 'v14-ta', 'Tenant A', 'ACTIVE'), "
                         + "('" + TENANT_B + "', 'v14-tb', 'Tenant B', 'ACTIVE')");
-                UUID patA = UUID.randomUUID();
-                UUID patB = UUID.randomUUID();
-                st.execute("INSERT INTO patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES "
-                        + "('" + patA + "', 'ADV_VFOUR_10001', 'MESA', '" + TENANT_A + "'), "
-                        + "('" + patB + "', 'ADV_VFOUR_10002', 'MESA', '" + TENANT_B + "')");
-                st.execute("INSERT INTO recording_sessions (session_id, patient_id, tenant_id, owner_subject, duration_seconds, lifecycle_status, sync_contract, sync_slope, sync_intercept_s) VALUES "
-                        + "('" + SESS_A + "', '" + patA + "', '" + TENANT_A + "', 'v14_res', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0), "
-                        + "('" + SESS_B + "', '" + patB + "', '" + TENANT_B + "', 'v14_res_b', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0)");
-                UUID modelId;
                 try (ResultSet rs = st.executeQuery("SELECT model_version_id FROM model_versions LIMIT 1")) {
                     assertThat(rs.next()).isTrue();
                     modelId = rs.getObject(1, UUID.class);
                 }
+                st.execute("INSERT INTO patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES "
+                        + "('" + patA + "', 'ADV_VFOUR_10001', 'MESA', '" + TENANT_A + "')");
+                st.execute("INSERT INTO recording_sessions (session_id, patient_id, tenant_id, owner_subject, duration_seconds, lifecycle_status, sync_contract, sync_slope, sync_intercept_s) VALUES "
+                        + "('" + SESS_A + "', '" + patA + "', '" + TENANT_A + "', 'v14_res', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0)");
                 st.execute("""
                     INSERT INTO prediction_runs (
                         run_id, session_id, model_version_id, job_status, calibration_status,
@@ -115,13 +113,26 @@ class P2V14MigrationAndUpgradeTest {
                     ) VALUES
                     ('%s', '%s', '%s', 'QUEUED', 'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, 3, 0, NULL, NULL, NULL),
                     ('%s', '%s', '%s', 'COMPLETED', 'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, 1, 1, 'sessions/s/runs/r/published/1_1_tok.npz', '%s', clock_timestamp()),
-                    ('%s', '%s', '%s', 'INFERRING', 'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, 3, 1, NULL, NULL, NULL),
-                    ('%s', '%s', '%s', 'QUEUED', 'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, 3, 0, NULL, NULL, NULL)
+                    ('%s', '%s', '%s', 'INFERRING', 'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, 3, 1, NULL, NULL, NULL)
                     """.formatted(
                         RUN_V13_QUEUED, SESS_A, modelId,
                         RUN_V13_COMPLETED, SESS_A, modelId, "e".repeat(64),
-                        RUN_V13_INFERRING, SESS_A, modelId,
-                        RUN_TENANT_B, SESS_B, modelId));
+                        RUN_V13_INFERRING, SESS_A, modelId));
+            }
+            bindContext(mig, TENANT_B, "ROLE_system_admin");
+            try (Statement st = mig.createStatement()) {
+                st.execute("INSERT INTO patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES "
+                        + "('" + patB + "', 'ADV_VFOUR_10002', 'MESA', '" + TENANT_B + "')");
+                st.execute("INSERT INTO recording_sessions (session_id, patient_id, tenant_id, owner_subject, duration_seconds, lifecycle_status, sync_contract, sync_slope, sync_intercept_s) VALUES "
+                        + "('" + SESS_B + "', '" + patB + "', '" + TENANT_B + "', 'v14_res_b', 120.0, 'SYNC_AUDITED', 'CONTRACT_A_RETROSPECTIVE', 1.0, 0.0)");
+                st.execute("""
+                    INSERT INTO prediction_runs (
+                        run_id, session_id, model_version_id, job_status, calibration_status,
+                        sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules,
+                        hysteresis_config, max_attempts, attempt_count, output_npz_uri, output_npz_sha256, completed_at
+                    ) VALUES
+                    ('%s', '%s', '%s', 'QUEUED', 'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, 3, 0, NULL, NULL, NULL)
+                    """.formatted(RUN_TENANT_B, SESS_B, modelId));
             }
             mig.commit();
         }
