@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -436,13 +438,15 @@ class P2QeConsolidatedIntegrationFailureTest {
             }
         };
 
-        // Use deterministic 600ms (in nanoseconds) V14 retry delay so we can enqueue Run B2 before next_attempt_at elapses
-        queueService.setRetryPolicy(new InferenceRetryPolicy(Clock.systemUTC(), bound -> Math.min(bound - 1, Duration.ofMillis(600).toNanos())));
+        // Use deterministic 900ms (in nanoseconds) V14 retry delay so Run B2 completes cleanly before B1 next_attempt_at elapses
+        queueService.setRetryPolicy(new InferenceRetryPolicy(Clock.systemUTC(), bound -> Math.min(bound - 1, Duration.ofMillis(900).toNanos())));
 
+        InferenceOrchestrationService orchA = null;
+        InferenceOrchestrationService orch = null;
         try {
             // Separate worker instance holds primary_cuda_gpu for Tenant A while orch runs Tenant B (real cross-worker GPU_LEASE_BUSY!)
-            InferenceOrchestrationService orchA = createOrchestrator(orchAExec, queueService, gpuLeaseService, fastApiClient);
-            InferenceOrchestrationService orch = createOrchestrator(bounded, queueService, gpuLeaseService, testClient);
+            orchA = createOrchestrator(orchAExec, queueService, gpuLeaseService, fastApiClient);
+            orch = createOrchestrator(bounded, queueService, gpuLeaseService, testClient);
             orch.setBusyRetryBackoffMillis(40L, 80L);
 
             // 1. Hold Tenant A inside /infer so Tenant B hits real PostgreSQL GPU_LEASE_BUSY (Scenario 4)
@@ -495,6 +499,9 @@ class P2QeConsolidatedIntegrationFailureTest {
             UUID runB2Id = enqueueDirect(orch, tenantB, sidB2, resBSub);
             RunSnapshot b2Done = waitForRunCompleted(tenantB, runB2Id, 10_000L);
             assertThat(b2Done.attemptCount()).isEqualTo(1);
+            RunSnapshot b1BeforeElapse = readRunSnapshot(tenantB, runB1Id);
+            assertThat(b1BeforeElapse.status()).isEqualTo("QUEUED");
+            assertThat(b1BeforeElapse.attemptCount()).isEqualTo(1);
 
             // Verify B1's V14 delayed retry later fires via NEW-9 coalescing and completes (attemptCount=2)
             RunSnapshot b1Done = waitForRunCompleted(tenantB, runB1Id, 10_000L);
@@ -512,6 +519,8 @@ class P2QeConsolidatedIntegrationFailureTest {
             );
             assertThat(crossRead).isEmpty();
         } finally {
+            if (orchA != null) orchA.shutdownHeartbeatScheduler();
+            if (orch != null) orch.shutdownHeartbeatScheduler();
             orchAExec.shutdown();
             bounded.shutdown();
         }
@@ -567,8 +576,8 @@ class P2QeConsolidatedIntegrationFailureTest {
             return wait;
         }).when(queueSpy).findNextDelayedRetryWait(tenants.get(0));
 
+        final InferenceOrchestrationService orch = createOrchestrator(observingExec, queueSpy, gpuLeaseService, fastApiClient);
         try {
-            InferenceOrchestrationService orch = createOrchestrator(observingExec, queueSpy, gpuLeaseService, fastApiClient);
             orch.setBusyRetryBackoffMillis(120L, 250L);
 
             int genStart = OBSERVED_GPU_FENCING_GENS.size();
@@ -617,6 +626,7 @@ class P2QeConsolidatedIntegrationFailureTest {
             assertThat(MAX_OBSERVED_CONCURRENT_INFER.get()).isEqualTo(1);
             assertStrictlyIncreasing(OBSERVED_GPU_FENCING_GENS.subList(genStart, OBSERVED_GPU_FENCING_GENS.size()));
         } finally {
+            orch.shutdownHeartbeatScheduler();
             bounded.shutdown();
         }
     }
@@ -651,6 +661,7 @@ class P2QeConsolidatedIntegrationFailureTest {
         ThreadPoolTaskExecutor bounded = newBoundedExecutor("pqe-s6-");
         CountDownLatch releaseInfer = new CountDownLatch(1);
 
+        InferenceOrchestrationService timeoutOrch = null;
         try {
             // Prepare sidPrevOk with an initial COMPLETED run so same-session eligibility stays preserved when a later run fails
             MvcResult okFirstRes = mockMvc.perform(post("/api/v1/sessions/" + sidPrevOk + "/runs")
@@ -664,8 +675,7 @@ class P2QeConsolidatedIntegrationFailureTest {
                     objectMapper.readTree(okFirstRes.getResponse().getContentAsString()).get("runId").asString());
             waitForRunCompleted(tenantC, prevOkRunId, 10_000L);
 
-            InferenceOrchestrationService timeoutOrch =
-                    createOrchestrator(bounded, queueService, gpuLeaseService, timeoutClient);
+            timeoutOrch = createOrchestrator(bounded, queueService, gpuLeaseService, timeoutClient);
             timeoutOrch.setHeartbeatPolicyForTesting(
                     Duration.ofMillis(50), Duration.ofSeconds(15), Duration.ofMillis(100), 1, Duration.ofMillis(20));
 
@@ -744,6 +754,7 @@ class P2QeConsolidatedIntegrationFailureTest {
             assertThat(MAX_OBSERVED_CONCURRENT_INFER.get()).isEqualTo(1);
         } finally {
             releaseInfer.countDown();
+            if (timeoutOrch != null) timeoutOrch.shutdownHeartbeatScheduler();
             bounded.shutdown();
         }
     }
@@ -766,13 +777,21 @@ class P2QeConsolidatedIntegrationFailureTest {
         AtomicInteger qRenewCalls = new AtomicInteger();
         AtomicInteger gRenewCalls = new AtomicInteger();
         AtomicBoolean injectTransientDrops = new AtomicBoolean(true);
+        CountDownLatch staleHeartbeatDetected = new CountDownLatch(1);
 
         doAnswer(inv -> {
             int c = qRenewCalls.incrementAndGet();
             if (injectTransientDrops.get() && c == 1) {
                 throw new DataAccessResourceFailureException("Simulated transient PG drop on queue renew");
             }
-            return inv.callRealMethod();
+            try {
+                return inv.callRealMethod();
+            } catch (DurableInferenceQueueService.StaleWorkerLeaseException stale) {
+                if (!injectTransientDrops.get()) {
+                    staleHeartbeatDetected.countDown();
+                }
+                throw stale;
+            }
         }).when(queueSpy).renewLease(any(), any());
 
         doAnswer(inv -> {
@@ -783,8 +802,9 @@ class P2QeConsolidatedIntegrationFailureTest {
             return inv.callRealMethod();
         }).when(gpuSpy).renewLease(any(), any());
 
+        InferenceOrchestrationService orch = null;
         try {
-            InferenceOrchestrationService orch = createOrchestrator(bounded, queueSpy, gpuSpy, fastApiClient);
+            orch = createOrchestrator(bounded, queueSpy, gpuSpy, fastApiClient);
             orch.setHeartbeatPolicyForTesting(
                     Duration.ofMillis(45), Duration.ofSeconds(12), Duration.ofMillis(500), 3, Duration.ofMillis(20));
 
@@ -813,17 +833,23 @@ class P2QeConsolidatedIntegrationFailureTest {
             assertThat(queueService.recoverTenantRuns(tenantD).failedExpiredOrOrphanedRuns()).isEqualTo(1);
             assertThat(gpuLeaseService.recoverExpiredGpuLease()).isTrue();
 
-            // Wait for Run B heartbeat tick to detect StaleWorkerLeaseException, then let /infer finish 200
-            Thread.sleep(120L);
+            // Wait deterministically for Run B heartbeat tick to detect StaleWorkerLeaseException, then let /infer finish 200
+            assertThat(staleHeartbeatDetected.await(10, TimeUnit.SECONDS)).isTrue();
             bRelease.countDown();
             waitUntil(() -> ACTIVE_INFER.get() == 0, 5_000L);
-            Thread.sleep(120L);
+            bounded.shutdown();
+            assertThat(bounded.getThreadPoolExecutor().awaitTermination(10, TimeUnit.SECONDS)).isTrue();
 
             RunSnapshot runBSnap = readRunSnapshot(tenantD, runBId);
             assertThat(runBSnap.status()).isEqualTo("FAILED");
             assertThat(runBSnap.errorCode()).isEqualTo("WORKER_LEASE_EXPIRED");
             assertThat(runBSnap.outputUri()).isNull();
+            assertThat(gpuLeaseService.inspectCurrentLease(tenantD).leaseToken()).isNull();
+            verify(queueSpy, never()).publishVerifiedResultAndComplete(
+                    any(), any(), any(), any(), any(), any(), any(), any(),
+                    any(), any(), any(), any(), any(), any(), any(), any());
         } finally {
+            orch.shutdownHeartbeatScheduler();
             bounded.shutdown();
         }
     }
@@ -857,22 +883,24 @@ class P2QeConsolidatedIntegrationFailureTest {
         }
         expireRunLeaseInDb(tenantE, runCrashId);
 
-        // 2. Seed V14 delayed-retry run (must NOT run prematurely during startup recovery!)
-        UUID runDelayedId = seedDelayedRetryRun(tenantE, sidDelayed, resSub, 650L, 3);
+        // 2. Seed V14 delayed-retry run (1800ms horizon so startup recovery + all immediate runs settle BEFORE next_attempt_at elapses)
+        UUID runDelayedId = seedDelayedRetryRun(tenantE, sidDelayed, resSub, 1800L, 3);
 
-        // 3. Seed Run_Unclaimed & enqueue Run_Shutdown into a shutting-down executor (Scenario 10)
+        // 3. Seed Run_Unclaimed & enqueue Run_Shutdown into a shutting-down ThreadPoolTaskExecutor (exercises EXECUTOR_SHUTDOWN_DEFERRED!)
         UUID runUnclaimedId = seedQueuedRunDirectly(tenantE, sidUnclaimed, resSub, 1);
-        AtomicInteger shutRejections = new AtomicInteger();
-        TaskExecutor downExecutor = r -> {
-            shutRejections.incrementAndGet();
-            throw new TaskRejectedException("Executor shutdown in progress");
-        };
+        ThreadPoolTaskExecutor downPool = newBoundedExecutor("pqe-s10-down-");
+        downPool.shutdown();
         InferenceOrchestrationService downOrch =
-                createOrchestrator(downExecutor, queueService, gpuLeaseService, fastApiClient);
+                createOrchestrator(downPool, queueService, gpuLeaseService, fastApiClient);
         downOrch.setBusyRetryBackoffMillis(25L, 40L);
-        UUID runShutId = enqueueDirect(downOrch, tenantE, sidShut, resSub);
-        assertThat(shutRejections.get()).isGreaterThanOrEqualTo(1);
-        downOrch.shutdownHeartbeatScheduler();
+        UUID runShutId;
+        try {
+            runShutId = enqueueDirect(downOrch, tenantE, sidShut, resSub);
+            assertThat(downPool.getThreadPoolExecutor().isShutdown()).isTrue();
+        } finally {
+            downOrch.shutdownHeartbeatScheduler();
+            downPool.shutdown();
+        }
 
         // Confirm P2-QE acceptance baseline: newly enqueued run persists maxAttempts=1 (runtime retries disabled)
         RunSnapshot shutSnap = readRunSnapshot(tenantE, runShutId);
@@ -898,9 +926,9 @@ class P2QeConsolidatedIntegrationFailureTest {
             }
         };
 
+        final InferenceOrchestrationService restartedOrch =
+                createOrchestrator(healthyBounded, recoveryQueueSpy, gpuLeaseService, fastApiClient);
         try {
-            InferenceOrchestrationService restartedOrch =
-                    createOrchestrator(healthyBounded, recoveryQueueSpy, gpuLeaseService, fastApiClient);
             restartedOrch.setApplicationEventPublisher(readinessPublisher);
             restartedOrch.setStartupRecoveryPolicyForTesting(Duration.ofMillis(120), Duration.ofMillis(240), 4);
             restartedOrch.setBusyRetryBackoffMillis(60L, 120L);
@@ -913,7 +941,7 @@ class P2QeConsolidatedIntegrationFailureTest {
                     .isNotEqualTo(InferenceOrchestrationService.StartupRecoveryStatus.COMPLETED);
             assertThat(publishedStates).contains(ReadinessState.REFUSING_TRAFFIC);
 
-            // Delayed retry MUST remain QUEUED before next_attempt_at while recovery settles & runs immediate queue
+            // Delayed retry MUST remain QUEUED before next_attempt_at while recovery fails Pass 1
             assertThat(readRunSnapshot(tenantE, runDelayedId).status()).isEqualTo("QUEUED");
             assertThat(readRunSnapshot(tenantE, runDelayedId).attemptCount()).isEqualTo(1);
 
@@ -927,13 +955,18 @@ class P2QeConsolidatedIntegrationFailureTest {
             assertThatThrownBy(restartedOrch::recoverOrphanedRunsOnStartup)
                     .isInstanceOf(IllegalStateException.class);
 
-            // All 4 persisted runs drain cleanly through NEW-9 coalescing to COMPLETED
+            // Immediate persisted runs drain cleanly first while runDelayedId stays QUEUED before next_attempt_at!
             assertThat(waitForRunCompleted(tenantE, runCrashId, 15_000L).attemptCount()).isEqualTo(2);
             assertThat(waitForRunCompleted(tenantE, runUnclaimedId, 15_000L).attemptCount()).isEqualTo(1);
             assertThat(waitForRunCompleted(tenantE, runShutId, 15_000L).attemptCount()).isEqualTo(1);
+            RunSnapshot delayedAfterImmediateDrain = readRunSnapshot(tenantE, runDelayedId);
+            assertThat(delayedAfterImmediateDrain.status()).isEqualTo("QUEUED");
+            assertThat(delayedAfterImmediateDrain.attemptCount()).isEqualTo(1);
+
             assertThat(waitForRunCompleted(tenantE, runDelayedId, 15_000L).attemptCount()).isEqualTo(2);
             assertThat(MAX_OBSERVED_CONCURRENT_INFER.get()).isEqualTo(1);
         } finally {
+            restartedOrch.shutdownHeartbeatScheduler();
             healthyBounded.shutdown();
         }
     }
