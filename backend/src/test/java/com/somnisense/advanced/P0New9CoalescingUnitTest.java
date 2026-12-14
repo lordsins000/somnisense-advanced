@@ -136,15 +136,8 @@ class P0New9CoalescingUnitTest {
             }
             this.service.setBusyRetryBackoffMillis(15L, 30L);
 
-            lenient().when(runRepo.save(any())).thenAnswer(inv -> {
-                PredictionRunEntity entity = inv.getArgument(0);
-                if (entity.getRunId() == null) {
-                    ReflectionTestUtils.setField(entity, "runId", UUID.randomUUID());
-                }
-                savedRuns.put(entity.getRunId(), entity);
-                saveHistory.add(entity);
-                return entity;
-            });
+            lenient().when(runRepo.save(any())).thenAnswer(inv -> recordSavedRun(inv.getArgument(0)));
+            lenient().when(runRepo.saveAndFlush(any())).thenAnswer(inv -> recordSavedRun(inv.getArgument(0)));
             lenient().when(runRepo.findById(any())).thenAnswer(inv -> Optional.ofNullable(savedRuns.get(inv.getArgument(0))));
             lenient().when(runRepo.existsBySession_SessionIdAndJobStatusIn(any(), any())).thenReturn(false);
 
@@ -160,6 +153,15 @@ class P0New9CoalescingUnitTest {
             ReflectionTestUtils.setField(mv, "modelVersionId", UUID.randomUUID());
             lenient().when(modelRepo.findFirstByActiveForResearchTrueOrderByCreatedAtDesc()).thenReturn(Optional.of(mv));
             lenient().when(modelRepo.findByModelTag(any())).thenReturn(Optional.of(mv));
+        }
+
+        private PredictionRunEntity recordSavedRun(PredictionRunEntity entity) {
+            if (entity.getRunId() == null) {
+                ReflectionTestUtils.setField(entity, "runId", UUID.randomUUID());
+            }
+            savedRuns.put(entity.getRunId(), entity);
+            saveHistory.add(entity);
+            return entity;
         }
 
         UUID registerSessionWithAssets(UUID tenantId, String pseudonym) throws Exception {
