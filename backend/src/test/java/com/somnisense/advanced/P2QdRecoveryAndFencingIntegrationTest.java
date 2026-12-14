@@ -743,6 +743,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
         server.start();
 
         InferenceOrchestrationService orchestrator = null;
+        InferenceOrchestrationService orchestrator2 = null;
         try {
             orchestrator = createOrchestrator(server.getAddress().getPort(), 5, Duration.ofMillis(250),
                     queueService, gpuLeaseService, true);
@@ -759,13 +760,18 @@ class P2QdRecoveryAndFencingIntegrationTest {
             assertThat(readRow(tenant, nextRun2.runId()).get("attempt_count")).isEqualTo(0);
             assertThat(gpuLeaseService.inspectCurrentLease(tenant).leaseToken()).isNotNull();
 
+            // Stop initial orchestrator's background busy-poll timer before authoritative expiry check to avoid timer race
+            orchestrator.shutdownHeartbeatScheduler();
+
             // Wait for Run 1 CUDA thread to exit while service readiness stays 503 DOWN
             assertThat(slowCudaFinished.await(3, TimeUnit.SECONDS)).isTrue();
             expireGpuLeaseDirectly();
             assertThat(gpuLeaseService.recoverExpiredGpuLease()).isTrue();
 
             // 2. Even after DB GPU lease recovery, Run 2 MUST NOT execute while /internal/v1/readiness is 503 DOWN
-            orchestrator.drainTenantQueue(tenant);
+            orchestrator2 = createOrchestrator(server.getAddress().getPort(), 5, Duration.ofMillis(250),
+                    queueService, gpuLeaseService, true);
+            orchestrator2.drainTenantQueue(tenant);
             assertThat(inferCalls.get()).isEqualTo(1);
             assertThat(readRow(tenant, nextRun2.runId()).get("attempt_count")).isEqualTo(0);
             assertThat(gpuLeaseService.inspectCurrentLease(tenant).leaseToken()).isNull();
@@ -788,6 +794,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
             assertThat(readRow(tenant, slowRun1.runId()).get("output_npz_uri")).isNull();
         } finally {
             if (orchestrator != null) orchestrator.shutdownHeartbeatScheduler();
+            if (orchestrator2 != null) orchestrator2.shutdownHeartbeatScheduler();
             server.stop(0);
         }
     }
@@ -826,6 +833,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
         server.start();
 
         InferenceOrchestrationService orchestrator = null;
+        InferenceOrchestrationService orchestrator2 = null;
         Process child = null;
         try {
             child = new ProcessBuilder(
@@ -856,11 +864,14 @@ class P2QdRecoveryAndFencingIntegrationTest {
             assertThat(inferCalls.get()).isZero();
             assertThat(readRow(tenant, cleanRun2.runId()).get("job_status")).isEqualTo("QUEUED");
             assertThat(readRow(tenant, crashedRun1.runId()).get("job_status")).isEqualTo("INFERRING");
+            orchestrator.shutdownHeartbeatScheduler();
 
             // 2. Authoritative DB lease expiry -> recovery cleans GPU lease & marks crashed Run 1 FAILED -> Run 2 executes safely!
             expireRunLeaseDirectly(tenant, crashedRun1.runId());
             expireGpuLeaseDirectly();
-            var rec = orchestrator.executeIdempotentRecoveryPass();
+            orchestrator2 = createOrchestrator(server.getAddress().getPort(), 5, Duration.ofSeconds(5),
+                    queueService, gpuLeaseService, true);
+            var rec = orchestrator2.executeIdempotentRecoveryPass();
             assertThat(rec.expiredGpuLeaseRecovered()).isTrue();
             assertThat(readRow(tenant, crashedRun1.runId()).get("job_status")).isEqualTo("FAILED");
             assertThat(readRow(tenant, crashedRun1.runId()).get("error_code")).isEqualTo("WORKER_LEASE_EXPIRED");
@@ -880,6 +891,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
         } finally {
             if (child != null && child.isAlive()) child.destroyForcibly();
             if (orchestrator != null) orchestrator.shutdownHeartbeatScheduler();
+            if (orchestrator2 != null) orchestrator2.shutdownHeartbeatScheduler();
             server.stop(0);
         }
     }
