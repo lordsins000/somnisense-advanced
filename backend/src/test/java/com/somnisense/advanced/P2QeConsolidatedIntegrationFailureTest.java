@@ -484,7 +484,7 @@ class P2QeConsolidatedIntegrationFailureTest {
             RunSnapshot afterTransient = readRunSnapshot(tenantB, runB1Id);
             assertThat(b1ConnectFailCount.get()).isEqualTo(1);
             assertThat(afterTransient.workerLeaseToken()).isNull();
-            assertThat(afterTransient.errorCode()).isEqualTo("INFERENCE_CONNECT_FAILED");
+            assertThat(afterTransient.errorCode()).isEqualTo("INFERENCE_SERVICE_UNREACHABLE_OR_TIMEOUT");
 
             // Verify no GPU lease leaked during readiness unavailability or transient requeue
             var idleGpu = gpuLeaseService.inspectCurrentLease(tenantB);
@@ -989,11 +989,11 @@ class P2QeConsolidatedIntegrationFailureTest {
                             INSERT INTO public.prediction_runs (
                               run_id, session_id, model_version_id, job_status, calibration_status,
                               sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules,
-                              calibrator_sha256, hysteresis_params, attempt_count, max_attempts, fencing_generation
+                              calibrator_sha256, hysteresis_config, hard_quality_masked_reasons, attempt_count, max_attempts, fencing_generation
                             ) VALUES (
                               ?, ?, ?, 'QUEUED', 'CALIBRATED_TRAIN_ONLY',
                               'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', TRUE,
-                              ?, '{}'::jsonb, 0, ?, 0
+                              ?, '{}'::jsonb, '[]'::jsonb, 0, ?, 0
                             )
                             """, runId, sessionId, mvId, "c".repeat(64), maxAttempts);
                 })
@@ -1014,13 +1014,13 @@ class P2QeConsolidatedIntegrationFailureTest {
                             INSERT INTO public.prediction_runs (
                               run_id, session_id, model_version_id, job_status, calibration_status,
                               sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules,
-                              calibrator_sha256, hysteresis_params, attempt_count, max_attempts, fencing_generation,
+                              calibrator_sha256, hysteresis_config, hard_quality_masked_reasons, attempt_count, max_attempts, fencing_generation,
                               next_attempt_at, error_code
                             ) VALUES (
                               ?, ?, ?, 'QUEUED', 'CALIBRATED_TRAIN_ONLY',
                               'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', TRUE,
-                              ?, '{}'::jsonb, 1, ?, 1,
-                              NOW() + (? * INTERVAL '1 millisecond'), 'INFERENCE_CONNECT_FAILED'
+                              ?, '{}'::jsonb, '[]'::jsonb, 1, ?, 1,
+                              NOW() + (? * INTERVAL '1 millisecond'), 'INFERENCE_SERVICE_UNREACHABLE_OR_TIMEOUT'
                             )
                             """, runId, sessionId, mvId, "c".repeat(64), maxAttempts, delayMillis);
                 })
