@@ -112,6 +112,7 @@ class M5V13DatabaseMigrationTest {
         Flyway cleanFlyway = Flyway.configure()
                 .dataSource(cleanUrl, "somnisense_migrator", "test_mig_pwd")
                 .locations("classpath:db/migration")
+                .target("13")
                 .load();
         var cleanRes = cleanFlyway.migrate();
         assertThat(cleanRes.migrationsExecuted).isEqualTo(13);
@@ -255,6 +256,7 @@ class M5V13DatabaseMigrationTest {
         Flyway flywayTo13 = Flyway.configure()
                 .dataSource(postgres.getJdbcUrl(), "somnisense_migrator", "test_mig_pwd")
                 .locations("classpath:db/migration")
+                .target("13")
                 .load();
         var r13 = flywayTo13.migrate();
         assertThat(r13.migrationsExecuted).isEqualTo(1);

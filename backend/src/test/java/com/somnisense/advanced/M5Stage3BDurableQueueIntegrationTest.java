@@ -220,7 +220,7 @@ class M5Stage3BDurableQueueIntegrationTest {
     }
 
     @Test
-    void boundedAttemptsRetryTransientFailuresAndFailNonRetryableFailures() {
+    void boundedAttemptsRetryTransientFailuresAndFailNonRetryableFailures() throws Exception {
         UUID tenant = UUID.randomUUID();
         SeededSession session = seedTenantAndSession(tenant, "ADV_RETRY_32001");
 
@@ -230,7 +230,7 @@ class M5Stage3BDurableQueueIntegrationTest {
         assertThat(attempt1.runId()).isEqualTo(retryRunId);
         queueService.transitionStage(attempt1, DomainEnums.JobStatus.INFERRING);
 
-        // Attempt 1 transient failure -> requeued as QUEUED
+        // Attempt 1 transient failure -> requeued as QUEUED with ownership revoked and delayed next_attempt_at
         var disp1 = queueService.handleRunExecutionFailure(
                 attempt1,
                 new FastApiInferenceClient.InferenceConnectException("connection refused before dispatch"),
@@ -239,9 +239,19 @@ class M5Stage3BDurableQueueIntegrationTest {
         assertThat(disp1).isEqualTo(DurableInferenceQueueService.FailureDisposition.RETRY_QUEUED);
         assertThat(readRunStatus(tenant, retryRunId)).isEqualTo("QUEUED");
 
-        // Attempt 2 transient failure -> max_attempts=2 exhausted -> terminal FAILED
-        DurableInferenceQueueService.ClaimedRunLease attempt2 =
-                queueService.claimNextQueuedRun(tenant, "worker-r2", Duration.ofSeconds(30)).orElseThrow();
+        // Attempt 2 becomes claimable once next_attempt_at <= PG clock_timestamp()
+        DurableInferenceQueueService.ClaimedRunLease attempt2 = null;
+        long claimDeadline = System.currentTimeMillis() + 3_500L;
+        while (System.currentTimeMillis() < claimDeadline) {
+            Optional<DurableInferenceQueueService.ClaimedRunLease> candidate =
+                    queueService.claimNextQueuedRun(tenant, "worker-r2", Duration.ofSeconds(30));
+            if (candidate.isPresent()) {
+                attempt2 = candidate.get();
+                break;
+            }
+            Thread.sleep(25L);
+        }
+        assertThat(attempt2).isNotNull();
         assertThat(attempt2.runId()).isEqualTo(retryRunId);
         assertThat(attempt2.attemptCount()).isEqualTo(2);
         var disp2 = queueService.handleRunExecutionFailure(

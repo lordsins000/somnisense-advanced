@@ -131,6 +131,9 @@ public class PredictionRunEntity {
     @Column(name = "fencing_generation")
     private Long fencingGeneration;
 
+    @Column(name = "next_attempt_at")
+    private Instant nextAttemptAt;
+
     protected PredictionRunEntity() {
     }
 
@@ -230,6 +233,8 @@ public class PredictionRunEntity {
     public UUID getQualityAssessmentId() { return qualityAssessmentId; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getCompletedAt() { return completedAt; }
+    public Instant getNextAttemptAt() { return nextAttemptAt; }
+    public void setNextAttemptAt(Instant nextAttemptAt) { this.nextAttemptAt = nextAttemptAt; }
     public String getWorkerId() { return workerId; }
     public UUID getWorkerLeaseToken() { return workerLeaseToken; }
     public Instant getClaimedAt() { return claimedAt; }

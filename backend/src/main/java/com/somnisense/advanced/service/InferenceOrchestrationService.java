@@ -127,8 +127,14 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     private volatile DurableInferenceQueueService durableQueueService;
     private volatile GpuResourceLeaseService gpuLeaseService;
     private final ConcurrentHashMap<UUID, AtomicBoolean> pendingBusyReschedules = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, DelayedRetryWakeup> pendingDelayedRetryWakeups = new ConcurrentHashMap<>();
     private volatile long busyRetryBaseDelayMillis = 2_000L;
     private volatile long busyRetryMaxDelayMillis = 15_000L;
+
+    private static final class DelayedRetryWakeup {
+        ScheduledFuture<?> future;
+        long targetMonoNanos;
+    }
 
     public InferenceOrchestrationService(
             RecordingSessionRepository sessionRepository,
@@ -205,11 +211,13 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 }
                 if (appProperties.inference() != null
                         && appProperties.inference().enabled()
-                        && (summary.untouchedUnclaimedQueued() + summary.requeuedExpiredQueued()) > 0) {
+                        && ((summary.untouchedUnclaimedQueued() + summary.requeuedExpiredQueued()) > 0
+                                || durableQueueService.findNextDelayedRetryWait(tenantId).isPresent())) {
                     try {
                         inferenceExecutor.execute(() -> drainTenantQueue(tenantId));
                     } catch (TaskRejectedException ex) {
                         TelemetryLog.warn(log, "QUEUE_DISPATCH_REJECTED", "error", "EXECUTOR_SATURATED");
+                        scheduleBoundedBusyReschedule(tenantId, 0);
                     }
                 }
             }
@@ -629,6 +637,8 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
         try {
             while (!Thread.currentThread().isInterrupted()) {
                 if (!durableQueueService.hasClaimableQueuedRuns(tenantId)) {
+                    durableQueueService.findNextDelayedRetryWait(tenantId)
+                            .ifPresent(wait -> scheduleDelayedRetryWakeup(tenantId, wait));
                     break;
                 }
 
@@ -673,7 +683,12 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
 
                 boolean requeuedForRetry = executeClaimedLease(claimed.get(), gpuLease, leaseDuration);
                 if (requeuedForRetry) {
-                    scheduleBoundedBusyReschedule(tenantId, busyAttempt);
+                    if (durableQueueService.hasClaimableQueuedRuns(tenantId)) {
+                        busyAttempt = 0;
+                        continue;
+                    }
+                    durableQueueService.findNextDelayedRetryWait(tenantId)
+                            .ifPresent(wait -> scheduleDelayedRetryWakeup(tenantId, wait));
                     break;
                 }
                 busyAttempt = 0;
@@ -709,6 +724,49 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
             }, delayMs, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException ex) {
             scheduledFlag.set(false);
+        }
+    }
+
+    private void scheduleDelayedRetryWakeup(UUID tenantId, Duration remainingWait) {
+        if (tenantId == null || heartbeatScheduler.isShutdown()) {
+            return;
+        }
+        long waitMillis = remainingWait != null ? remainingWait.toMillis() : 0L;
+        long cappedDelayMillis = Math.min(
+                InferenceRetryPolicy.MAX_BACKOFF.toMillis() + 50L,
+                Math.max(10L, waitMillis + 10L)
+        );
+        long desiredMonoNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(cappedDelayMillis);
+        DelayedRetryWakeup slot = pendingDelayedRetryWakeups.computeIfAbsent(tenantId, k -> new DelayedRetryWakeup());
+        synchronized (slot) {
+            if (slot.future != null && !slot.future.isDone()) {
+                long slackNanos = TimeUnit.MILLISECONDS.toNanos(50L);
+                if (slot.targetMonoNanos <= desiredMonoNanos + slackNanos) {
+                    return;
+                }
+                slot.future.cancel(false);
+            }
+            try {
+                slot.targetMonoNanos = desiredMonoNanos;
+                slot.future = heartbeatScheduler.schedule(() -> {
+                    synchronized (slot) {
+                        slot.future = null;
+                        slot.targetMonoNanos = 0L;
+                    }
+                    if (heartbeatScheduler.isShutdown()) {
+                        return;
+                    }
+                    try {
+                        inferenceExecutor.execute(() -> drainTenantQueueInternal(tenantId, 0));
+                    } catch (RejectedExecutionException ex) {
+                        TelemetryLog.warn(log, "QUEUE_RESCHEDULE_REJECTED", "retrying", "EXECUTOR_REJECTED");
+                        scheduleBoundedBusyReschedule(tenantId, 0);
+                    }
+                }, cappedDelayMillis, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ex) {
+                slot.future = null;
+                slot.targetMonoNanos = 0L;
+            }
         }
     }
 
