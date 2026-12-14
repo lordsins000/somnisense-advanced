@@ -1,0 +1,314 @@
+name: P0 NEW-9 Tenant Drain Coalescing Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p0-new9-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ubuntu-pg19-p0-new9-and-regression:
+    name: Ubuntu PostgreSQL 19 P0 NEW-9 & Regression Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=3.9.16
+          archive="$RUNNER_TEMP/apache-maven-${version}-bin.tar.gz"
+          url="https://downloads.apache.org/maven/maven-3/${version}/binaries/apache-maven-${version}-bin.tar.gz"
+          expected='831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6'
+          curl --fail --location --silent --show-error "$url" --output "$archive"
+          actual="$(sha512sum "$archive" | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo 'Apache Maven archive SHA-512 mismatch' >&2
+            exit 1
+          fi
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          maven_home="$RUNNER_TEMP/apache-maven-$version"
+          echo "MAVEN_HOME=$maven_home" >> "$GITHUB_ENV"
+          echo "$maven_home/bin" >> "$GITHUB_PATH"
+          "$maven_home/bin/mvn" --version
+
+      - name: Verify V1-V14 migration checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum backend/src/main/resources/db/migration/V*.sql > "$RUNNER_TEMP/migration-sha256.txt"
+          cat "$RUNNER_TEMP/migration-sha256.txt"
+
+      - name: Run P0 NEW-9 qualification and full PG19 regression suite
+        id: qualification
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          mvn --batch-mode --no-transfer-progress \
+            '-Dsurefire.reportNameSuffix=p0new9-ubuntu' \
+            '-Dtest=P0New9TenantDrainCoalescingIntegrationTest,P0New9CoalescingUnitTest,P2QdRecoveryAndFencingIntegrationTest,P2QdReadinessAndRecoveryUnitTest,OperationalMetricsTest,P2V14MigrationAndUpgradeTest,P2V14DurableRetrySchedulingIntegrationTest,P2QcStage2QualificationTest,M5Stage3BDurableQueueUnitTest,M5Stage3BDurableQueueIntegrationTest,M5Stage3CGpuLeaseUnitTest,M5Stage3CGpuLeaseIntegrationTest,InferenceRetryPolicyTest,ArtifactReconciliationDryRunQualificationTest,AtomicFilesystemPromotionTest,FilesystemBlobStorageContractTest,M5V13DatabaseMigrationTest,M3CV12RlsDatabaseMigrationTest,M3CPoolSizeOneRlsIntegrationTest,M3CRlsSpringIntegrationTest,M4AdminGovernanceIntegrationTest,M4ProvisioningValidationUnitTest,SecurityConfigFailClosedTest,DatabaseStartupSafetyTest,M5PatientPortalBackendIntegrationTest,M5PatientPortalPoolSizeOneIntegrationTest' \
+            -f backend/pom.xml test 2>&1 | tee "$RUNNER_TEMP/p0-new9-ubuntu-mvn.log"
+
+      - name: Sanitize Surefire evidence and logs
+        id: summarize
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.qualification.outcome }}
+        run: |
+          set -euo pipefail
+          artifact_root=backend/target/p0-new9-artifacts/ubuntu
+          dest="$artifact_root/surefire"
+          mkdir -p "$dest"
+          cp "$RUNNER_TEMP/migration-sha256.txt" "$artifact_root/migration-sha256.txt" || true
+          {
+            java --version 2>&1
+            echo ""
+            mvn --version 2>&1
+          } | python -c '
+          import os, sys
+          s = sys.stdin.read()
+          for k, r in [("GITHUB_WORKSPACE", "<workspace>"), ("RUNNER_TEMP", "<runner-temp>"), ("HOME", "<home>"), ("JAVA_HOME", "<java-home>"), ("MAVEN_HOME", "<maven-home>")]:
+              v = os.environ.get(k, "")
+              if v:
+                  s = s.replace(v, r)
+          print(s, end="")
+          ' > "$artifact_root/tool-versions.txt"
+          python - <<'PY'
+          from pathlib import Path
+          import os, re
+          import xml.etree.ElementTree as ET
+
+          root = Path('backend/target/surefire-reports')
+          artifact_root = Path('backend/target/p0-new9-artifacts/ubuntu')
+          dest = artifact_root / 'surefire'
+          files = sorted(root.glob('TEST-*-p0new9-ubuntu.xml')) if root.exists() else []
+          patterns = [
+              (re.compile(r'(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+'), r'\1\2[REDACTED]'),
+              (re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*'), 'Bearer [REDACTED]'),
+              (re.compile(r'(?i)jdbc:[^\s]+'), 'jdbc:[REDACTED]'),
+          ]
+          def scrub(value):
+              for key, replacement in [('GITHUB_WORKSPACE','<workspace>'), ('RUNNER_TEMP','<runner-temp>'), ('HOME','<home>'), ('JAVA_HOME','<java-home>'), ('MAVEN_HOME','<maven-home>')]:
+                  value = value.replace(os.environ.get(key, '\0'), replacement) if os.environ.get(key) else value
+              for pattern, replacement in patterns:
+                  value = pattern.sub(replacement, value)
+              return value
+
+          lifecycle_re = re.compile(r'(?i)(postgres:19\.0-alpine3\.23|ryuk|Flyway|QUEUE_DISPATCH|EXECUTOR_QUEUE|P0New9)')
+          mvn_log = Path(os.environ['RUNNER_TEMP']) / 'p0-new9-ubuntu-mvn.log'
+          compile_status = 'UNKNOWN'
+          lifecycle_lines = []
+          if mvn_log.exists():
+              raw_log = mvn_log.read_text(errors='replace')
+              if 'Compilation failure' in raw_log or 'Fatal error compiling' in raw_log:
+                  compile_status = 'FAILED'
+              elif re.search(r'surefire:.*:test', raw_log):
+                  compile_status = 'PASS'
+              kept = []
+              for line in raw_log.splitlines():
+                  if line.startswith(('Downloading from ', 'Downloaded from ')):
+                      continue
+                  clean = scrub(line)
+                  kept.append(clean)
+                  if lifecycle_re.search(line):
+                      lifecycle_lines.append(clean)
+              (artifact_root / 'compile-and-test.txt').write_text('\n'.join(kept) + '\n', encoding='utf-8')
+
+          total = failures = errors = skipped = 0
+          rows = []
+          for file in files:
+              tree = ET.parse(file)
+              suite_nodes = list(tree.getroot().iter('testsuite')) if tree.getroot().tag == 'testsuites' else [tree.getroot()]
+              for suite in suite_nodes:
+                  t = int(suite.attrib.get('tests', '0')); f = int(suite.attrib.get('failures', '0'))
+                  e = int(suite.attrib.get('errors', '0')); s = int(suite.attrib.get('skipped', '0'))
+                  total += t; failures += f; errors += e; skipped += s
+                  rows.append(f"| {suite.attrib.get('name', file.name)} | {t} | {t-f-e-s} | {f} | {e} | {s} |")
+              for node in list(tree.getroot().iter('system-out')) + list(tree.getroot().iter('system-err')):
+                  lifecycle_lines.extend(scrub(l) for l in (node.text or '').splitlines() if lifecycle_re.search(l))
+              for node in list(tree.getroot().iter('properties')) + list(tree.getroot().iter('system-out')) + list(tree.getroot().iter('system-err')):
+                  parent = next((p for p in tree.getroot().iter() if node in list(p)), None)
+                  if parent is not None: parent.remove(node)
+              for node in tree.getroot().iter():
+                  node.attrib.update({k: scrub(v) for k, v in node.attrib.items()})
+                  if node.text: node.text = scrub(node.text)
+                  if node.tail: node.tail = scrub(node.tail)
+              ET.indent(tree, space='  ')
+              tree.write(dest / file.name, encoding='utf-8', xml_declaration=True)
+
+          unique_lifecycle = list(dict.fromkeys(lifecycle_lines))
+          (artifact_root / 'lifecycle-sanitized.txt').write_text('\n'.join(unique_lifecycle) + '\n', encoding='utf-8')
+          passed = total - failures - errors - skipped
+          summary = [
+              '## P0 NEW-9 Ubuntu PG19 Verification Matrix', '',
+              f"Maven outcome: **{os.environ.get('TEST_OUTCOME', 'unknown')}** | Compilation: **{compile_status}** | Reports: **{len(files)}**", '',
+              '| Test suite | Tests | Passed | Failures | Errors | Skipped |', '|---|---:|---:|---:|---:|---:|',
+              *rows, f'| **Total** | **{total}** | **{passed}** | **{failures}** | **{errors}** | **{skipped}** |'
+          ]
+          text = '\n'.join(summary) + '\n'
+          (artifact_root / 'summary.md').write_text(text, encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream: stream.write(text)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
+              stream.write(f'P0NEW9_XML_COUNT={len(files)}\nP0NEW9_TESTS={total}\nP0NEW9_PROBLEMS={failures+errors+skipped}\n')
+          PY
+
+      - name: Upload sanitized Ubuntu evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p0-new9-ubuntu
+          path: backend/target/p0-new9-artifacts/ubuntu/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Require all Ubuntu tests to pass
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.qualification.outcome }}
+        run: |
+          if [[ "$TEST_OUTCOME" != 'success' || "$P0NEW9_XML_COUNT" -ne 26 || "$P0NEW9_TESTS" -lt 1 || "$P0NEW9_PROBLEMS" -ne 0 ]]; then
+            echo "P0 NEW-9 Ubuntu verification failed: outcome=$TEST_OUTCOME reports=$P0NEW9_XML_COUNT tests=$P0NEW9_TESTS problems=$P0NEW9_PROBLEMS" >&2
+            exit 1
+          fi
+
+  windows-unit-and-storage-regression:
+    name: Windows Unit, Storage & Security Regression
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '3.9.16'
+          $archive = Join-Path $env:RUNNER_TEMP "apache-maven-$version-bin.zip"
+          $url = "https://downloads.apache.org/maven/maven-3/$version/binaries/apache-maven-$version-bin.zip"
+          $expected = 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -Path $archive -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "Apache Maven zip SHA-512 mismatch: $actual"
+          }
+          Expand-Archive -Path $archive -DestinationPath $env:RUNNER_TEMP -Force
+          $mvnHome = Join-Path $env:RUNNER_TEMP "apache-maven-$version"
+          "MAVEN_HOME=$mvnHome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$($env:RUNNER_TEMP)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          (Join-Path $mvnHome 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $mvnHome 'bin\mvn.cmd') --version
+
+      - name: Run Windows unit, storage, and security regression tests
+        id: win_tests
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          mvn --batch-mode --no-transfer-progress `
+            "-Dsurefire.reportNameSuffix=p0new9-windows" `
+            "-Dtest=P0New9CoalescingUnitTest,P2QdReadinessAndRecoveryUnitTest,OperationalMetricsTest,M5Stage3BDurableQueueUnitTest,M5Stage3CGpuLeaseUnitTest,InferenceRetryPolicyTest,ArtifactReconciliationDryRunQualificationTest,FilesystemBlobStorageContractTest,M4ProvisioningValidationUnitTest,SecurityConfigFailClosedTest,DatabaseStartupSafetyTest" `
+            -f backend/pom.xml test | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'p0-new9-win-mvn.log')
+          exit $LASTEXITCODE
+
+      - name: Sanitize Windows Surefire evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $artifactRoot = 'backend/target/p0-new9-artifacts/windows'
+          $dest = Join-Path $artifactRoot 'surefire'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          function Protect-Text([string]$value) {
+            if ($null -eq $value) { return '' }
+            $safe = $value
+            $safe = $safe -replace '(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+', '$1$2[REDACTED]'
+            $safe = $safe -replace '(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*', 'Bearer [REDACTED]'
+            $safe = $safe -replace '(?i)\bBasic\s+[A-Za-z0-9+/=]+', 'Basic [REDACTED]'
+            $safe = $safe -replace '(?i)jdbc:[^\s]+', 'jdbc:[REDACTED]'
+            foreach ($pair in @(
+              @{ k = 'GITHUB_WORKSPACE'; r = '<workspace>' },
+              @{ k = 'RUNNER_TEMP'; r = '<runner-temp>' },
+              @{ k = 'USERPROFILE'; r = '<user-profile>' },
+              @{ k = 'JAVA_HOME'; r = '<java-home>' },
+              @{ k = 'MAVEN_HOME'; r = '<maven-home>' }
+            )) {
+              $val = [Environment]::GetEnvironmentVariable($pair.k)
+              if ($val) {
+                $fwd = $val -replace '\\', '/'
+                $safe = $safe.Replace("/$fwd", $pair.r).Replace($fwd, $pair.r).Replace($val, $pair.r)
+              }
+            }
+            return $safe
+          }
+          $reports = Get-ChildItem -Path 'backend/target/surefire-reports' -Filter 'TEST-*-p0new9-windows.xml' -ErrorAction SilentlyContinue
+          foreach ($r in $reports) {
+            [xml]$doc = Get-Content -LiteralPath $r.FullName -Raw -Encoding utf8
+            foreach ($tag in @('properties', 'system-out', 'system-err')) {
+              $nodes = @($doc.SelectNodes("//$tag"))
+              foreach ($n in $nodes) {
+                if ($n.ParentNode) { $null = $n.ParentNode.RemoveChild($n) }
+              }
+            }
+            foreach ($node in @($doc.SelectNodes('//*'))) {
+              if ($node.Attributes) {
+                foreach ($attr in $node.Attributes) {
+                  $attr.Value = Protect-Text $attr.Value
+                }
+              }
+              foreach ($child in @($node.ChildNodes)) {
+                if ($child.NodeType -eq [System.Xml.XmlNodeType]::Text -or $child.NodeType -eq [System.Xml.XmlNodeType]::CDATA) {
+                  $child.Value = Protect-Text $child.Value
+                }
+              }
+            }
+            $doc.Save((Join-Path $dest $r.Name))
+          }
+          $count = ($reports | Measure-Object).Count
+          "P0NEW9_WIN_XML_COUNT=$count" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload sanitized Windows evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p0-new9-windows
+          path: backend/target/p0-new9-artifacts/windows/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Require Windows tests to pass
+        if: always()
+        shell: pwsh
+        run: |
+          if ('${{ steps.win_tests.outcome }}' -ne 'success' -or [int]$env:P0NEW9_WIN_XML_COUNT -ne 11) {
+            throw "Windows P0 NEW-9 verification failed: outcome=${{ steps.win_tests.outcome }} reports=$env:P0NEW9_WIN_XML_COUNT"
+          }
