@@ -177,6 +177,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     private volatile ApplicationEventPublisher applicationEventPublisher;
     private final ConcurrentHashMap<UUID, AtomicBoolean> pendingBusyReschedules = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DelayedRetryWakeup> pendingDelayedRetryWakeups = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, TenantDrainSlot> tenantDrainSlots = new ConcurrentHashMap<>();
     private volatile long busyRetryBaseDelayMillis = 2_000L;
     private volatile long busyRetryMaxDelayMillis = 15_000L;
     private volatile long heartbeatIntervalMillis = Math.max(5L, GpuResourceLeaseService.DEFAULT_HEARTBEAT_INTERVAL.toSeconds()) * 1_000L;
@@ -191,6 +192,13 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     private static final class DelayedRetryWakeup {
         ScheduledFuture<?> future;
         long targetMonoNanos;
+    }
+
+    private static final class TenantDrainSlot {
+        boolean taskQueued;
+        boolean draining;
+        boolean rerunRequested;
+        int pendingBusyAttempt;
     }
 
     public InferenceOrchestrationService(
@@ -487,12 +495,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                         && appProperties.inference().enabled()
                         && ((summary.untouchedUnclaimedQueued() + summary.requeuedExpiredQueued()) > 0
                                 || durableQueueService.findNextDelayedRetryWait(tenantId).isPresent())) {
-                    try {
-                        inferenceExecutor.execute(() -> drainTenantQueue(tenantId));
-                    } catch (TaskRejectedException ex) {
-                        TelemetryLog.warn(log, "QUEUE_DISPATCH_REJECTED", "error", "EXECUTOR_SATURATED");
-                        scheduleBoundedBusyReschedule(tenantId, 0);
-                    }
+                    dispatchCoalescedTenantDrain(tenantId, true, 0);
                 }
             }
             return new RecoveryPassResult(
@@ -870,10 +873,10 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
 
         UUID runId = ctx.runId();
         String outputNpzUri = "sessions/" + sessionId + "/runs/" + runId + ".npz";
-        try {
-            if (durableQueueService != null) {
-                inferenceExecutor.execute(() -> drainTenantQueue(ctx.tenantId()));
-            } else {
+        if (durableQueueService != null) {
+            dispatchCoalescedTenantDrain(ctx.tenantId(), true, 0);
+        } else {
+            try {
                 inferenceExecutor.execute(() -> executeRunAsync(
                         ctx.tenantId(),
                         runId,
@@ -894,14 +897,14 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                         snapshot.audio(),
                         snapshot.spo2()
                 ));
+            } catch (TaskRejectedException ex) {
+                markRunFailed(runId, "EXECUTOR_QUEUE_FULL");
+                throw new ApiExceptions.UpstreamInferenceException(
+                        HttpStatus.SERVICE_UNAVAILABLE,
+                        "EXECUTOR_QUEUE_FULL",
+                        "Inference execution queue is saturated; please retry shortly."
+                );
             }
-        } catch (TaskRejectedException ex) {
-            markRunFailed(runId, "EXECUTOR_QUEUE_FULL");
-            throw new ApiExceptions.UpstreamInferenceException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "EXECUTOR_QUEUE_FULL",
-                    "Inference execution queue is saturated; please retry shortly."
-            );
         }
 
         return ctx.response();
@@ -913,26 +916,78 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     }
 
     public void drainTenantQueue(UUID tenantId) {
-        drainTenantQueueInternal(tenantId, 0);
+        drainTenantQueueInternal(tenantId, 0, false);
     }
 
-    private void drainTenantQueueInternal(UUID tenantId, int busyAttempt) {
+    private void dispatchCoalescedTenantDrain(UUID tenantId, boolean resetBusyAttempt, int requestedBusyAttempt) {
         if (durableQueueService == null || tenantId == null) {
             return;
         }
+        TenantDrainSlot slot = tenantDrainSlots.computeIfAbsent(tenantId, k -> new TenantDrainSlot());
+        final int attemptToSubmit;
+        synchronized (slot) {
+            if (resetBusyAttempt) {
+                slot.pendingBusyAttempt = 0;
+            } else {
+                slot.pendingBusyAttempt = Math.max(slot.pendingBusyAttempt, Math.max(0, requestedBusyAttempt));
+            }
+            if (slot.taskQueued || slot.draining) {
+                slot.rerunRequested = true;
+                TelemetryLog.info(log, "QUEUE_DISPATCH_COALESCED", "coalesced", "", 0L);
+                return;
+            }
+            slot.taskQueued = true;
+            slot.rerunRequested = false;
+            attemptToSubmit = slot.pendingBusyAttempt;
+        }
         try {
-            inferenceConcurrencyGuard.acquire();
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
+            inferenceExecutor.execute(() -> drainTenantQueueInternal(tenantId, attemptToSubmit, true));
+        } catch (RejectedExecutionException ex) {
+            final int deferAttempt;
+            synchronized (slot) {
+                slot.taskQueued = false;
+                slot.rerunRequested = false;
+                deferAttempt = slot.pendingBusyAttempt;
+            }
+            TelemetryLog.warn(log, "QUEUE_DISPATCH_DEFERRED", "deferred", "EXECUTOR_QUEUE_SATURATED");
+            scheduleBoundedBusyReschedule(tenantId, deferAttempt);
+        }
+    }
+
+    private void drainTenantQueueInternal(UUID tenantId, int busyAttempt, boolean clearTaskQueuedFlag) {
+        if (durableQueueService == null || tenantId == null) {
             return;
         }
-        String workerId = "backend-worker-" + ProcessHandle.current().pid();
-        Duration leaseDuration = this.workerLeaseDuration;
+        TenantDrainSlot slot = tenantDrainSlots.computeIfAbsent(tenantId, k -> new TenantDrainSlot());
+        boolean guardAcquired = false;
+        boolean exitedCleanly = false;
+        int currentBusyAttempt = Math.max(0, busyAttempt);
         try {
+            inferenceConcurrencyGuard.acquire();
+            guardAcquired = true;
+            synchronized (slot) {
+                if (clearTaskQueuedFlag) {
+                    slot.taskQueued = false;
+                    currentBusyAttempt = Math.max(currentBusyAttempt, slot.pendingBusyAttempt);
+                }
+                slot.draining = true;
+                slot.rerunRequested = false;
+            }
+            String workerId = "backend-worker-" + ProcessHandle.current().pid();
+            Duration leaseDuration = this.workerLeaseDuration;
             while (!Thread.currentThread().isInterrupted()) {
                 if (!durableQueueService.hasClaimableQueuedRuns(tenantId)) {
                     durableQueueService.findNextDelayedRetryWait(tenantId)
                             .ifPresent(wait -> scheduleDelayedRetryWakeup(tenantId, wait));
+                    synchronized (slot) {
+                        if (slot.rerunRequested) {
+                            slot.rerunRequested = false;
+                            currentBusyAttempt = 0;
+                            continue;
+                        }
+                        slot.draining = false;
+                        exitedCleanly = true;
+                    }
                     break;
                 }
 
@@ -944,7 +999,12 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                             gpuLeaseService.tryAcquire(tenantId, gpuOwner, leaseDuration);
                     if (maybeGpu.isEmpty()) {
                         TelemetryLog.info(log, "QUEUE_DEFERRED", "deferred", "GPU_LEASE_BUSY", 0L);
-                        scheduleBoundedBusyReschedule(tenantId, busyAttempt);
+                        scheduleBoundedBusyReschedule(tenantId, currentBusyAttempt);
+                        synchronized (slot) {
+                            slot.draining = false;
+                            slot.rerunRequested = false;
+                            exitedCleanly = true;
+                        }
                         break;
                     }
                     gpuLease = maybeGpu.get();
@@ -957,14 +1017,24 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                         TelemetryLog.info(log, "QUEUE_DEFERRED", "deferred", "INFERENCE_SERVICE_NOT_READY", 0L);
                         releaseUnusedGpuLease(gpuLease);
                         gpuLease = null;
-                        scheduleBoundedBusyReschedule(tenantId, busyAttempt);
+                        scheduleBoundedBusyReschedule(tenantId, currentBusyAttempt);
+                        synchronized (slot) {
+                            slot.draining = false;
+                            slot.rerunRequested = false;
+                            exitedCleanly = true;
+                        }
                         break;
                     }
                     if (fastApiClient != null && fastApiClient.isCudaExecutionBusy()) {
                         TelemetryLog.info(log, "QUEUE_DEFERRED", "deferred", "CUDA_INFERENCE_BUSY", 0L);
                         releaseUnusedGpuLease(gpuLease);
                         gpuLease = null;
-                        scheduleBoundedBusyReschedule(tenantId, busyAttempt);
+                        scheduleBoundedBusyReschedule(tenantId, currentBusyAttempt);
+                        synchronized (slot) {
+                            slot.draining = false;
+                            slot.rerunRequested = false;
+                            exitedCleanly = true;
+                        }
                         break;
                     }
                     claimStartedNanos = System.nanoTime();
@@ -978,6 +1048,15 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                     releaseUnusedGpuLease(gpuLease);
                     durableQueueService.findNextDelayedRetryWait(tenantId)
                             .ifPresent(wait -> scheduleDelayedRetryWakeup(tenantId, wait));
+                    synchronized (slot) {
+                        if (slot.rerunRequested) {
+                            slot.rerunRequested = false;
+                            currentBusyAttempt = 0;
+                            continue;
+                        }
+                        slot.draining = false;
+                        exitedCleanly = true;
+                    }
                     break;
                 }
 
@@ -987,17 +1066,46 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 boolean requeuedForRetry = executeClaimedLease(claimed.get(), gpuLease, leaseDuration, effectiveBaselineNanos);
                 if (requeuedForRetry) {
                     if (durableQueueService.hasClaimableQueuedRuns(tenantId)) {
-                        busyAttempt = 0;
+                        currentBusyAttempt = 0;
                         continue;
                     }
                     durableQueueService.findNextDelayedRetryWait(tenantId)
                             .ifPresent(wait -> scheduleDelayedRetryWakeup(tenantId, wait));
+                    synchronized (slot) {
+                        if (slot.rerunRequested) {
+                            slot.rerunRequested = false;
+                            currentBusyAttempt = 0;
+                            continue;
+                        }
+                        slot.draining = false;
+                        exitedCleanly = true;
+                    }
                     break;
                 }
-                busyAttempt = 0;
+                currentBusyAttempt = 0;
             }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
         } finally {
-            inferenceConcurrencyGuard.release();
+            boolean needsDeferredRecovery;
+            synchronized (slot) {
+                if (clearTaskQueuedFlag) {
+                    slot.taskQueued = false;
+                }
+                slot.draining = false;
+                needsDeferredRecovery = !exitedCleanly
+                        && slot.rerunRequested
+                        && !slot.taskQueued
+                        && !Thread.currentThread().isInterrupted()
+                        && !heartbeatScheduler.isShutdown();
+                slot.rerunRequested = false;
+            }
+            if (guardAcquired) {
+                inferenceConcurrencyGuard.release();
+            }
+            if (needsDeferredRecovery) {
+                scheduleBoundedBusyReschedule(tenantId, 0);
+            }
         }
     }
 
@@ -1018,12 +1126,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 if (heartbeatScheduler.isShutdown()) {
                     return;
                 }
-                try {
-                    inferenceExecutor.execute(() -> drainTenantQueueInternal(tenantId, nextAttempt));
-                } catch (RejectedExecutionException ex) {
-                    TelemetryLog.warn(log, "QUEUE_RESCHEDULE_REJECTED", "retrying", "EXECUTOR_REJECTED");
-                    scheduleBoundedBusyReschedule(tenantId, nextAttempt);
-                }
+                dispatchCoalescedTenantDrain(tenantId, false, nextAttempt);
             }, delayMs, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException ex) {
             scheduledFlag.set(false);
@@ -1064,12 +1167,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                     if (!activeWakeup || heartbeatScheduler.isShutdown()) {
                         return;
                     }
-                    try {
-                        inferenceExecutor.execute(() -> drainTenantQueueInternal(tenantId, 0));
-                    } catch (RejectedExecutionException ex) {
-                        TelemetryLog.warn(log, "QUEUE_RESCHEDULE_REJECTED", "retrying", "EXECUTOR_REJECTED");
-                        scheduleBoundedBusyReschedule(tenantId, 0);
-                    }
+                    dispatchCoalescedTenantDrain(tenantId, true, 0);
                 }, cappedDelayMillis, TimeUnit.MILLISECONDS);
                 slot.future = scheduled;
                 scheduledFutureRef.set(scheduled);
