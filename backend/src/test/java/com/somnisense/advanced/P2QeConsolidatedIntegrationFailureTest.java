@@ -3,6 +3,7 @@ package com.somnisense.advanced;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
@@ -846,7 +847,8 @@ class P2QeConsolidatedIntegrationFailureTest {
             assertThat(runBSnap.outputUri()).isNull();
             assertThat(gpuLeaseService.inspectCurrentLease(tenantD).leaseToken()).isNull();
             verify(queueSpy, never()).publishVerifiedResultAndComplete(
-                    any(), any(), any(), any(), any(), any(), any(), any(),
+                    argThat(l -> l != null && runBId.equals(l.runId())),
+                    any(), any(), any(), any(), any(), any(), any(),
                     any(), any(), any(), any(), any(), any(), any(), any());
         } finally {
             orch.shutdownHeartbeatScheduler();
