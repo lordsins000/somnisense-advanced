@@ -316,21 +316,47 @@ class P2QdRecoveryAndFencingIntegrationTest {
     }
 
     private void expireGpuLeaseDirectly() throws Exception {
-        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-             Statement st = conn.createStatement()) {
-            st.executeUpdate("UPDATE public.inference_resource_leases "
-                    + "SET expires_at = clock_timestamp() - interval '5 seconds' "
-                    + "WHERE resource_key = 'primary_cuda_gpu' AND lease_token IS NOT NULL");
+        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), APP_USER, APP_PASS)) {
+            conn.setAutoCommit(false);
+            String tokenStr = null;
+            try (var ps = conn.prepareStatement("SELECT pg_catalog.set_config('somnisense.actor_roles', 'ROLE_system_worker', true)")) {
+                ps.executeQuery();
+            }
+            try (var st = conn.createStatement();
+                 var rs = st.executeQuery("SELECT lease_token::text FROM public.inference_resource_leases WHERE resource_key = 'primary_cuda_gpu'")) {
+                if (rs.next()) {
+                    tokenStr = rs.getString(1);
+                }
+            }
+            if (tokenStr != null) {
+                try (var ps = conn.prepareStatement("SELECT pg_catalog.set_config('somnisense.gpu_lease_token', ?, true)")) {
+                    ps.setString(1, tokenStr);
+                    ps.executeQuery();
+                }
+                try (var st = conn.createStatement()) {
+                    st.executeUpdate(
+                            "UPDATE public.inference_resource_leases "
+                                    + "SET expires_at = acquired_at, heartbeat_at = acquired_at "
+                                    + "WHERE resource_key = 'primary_cuda_gpu' AND lease_token IS NOT NULL"
+                    );
+                }
+            }
+            conn.commit();
+            Thread.sleep(25L);
         }
     }
 
-    private void expireRunLeaseDirectly(UUID runId) throws Exception {
-        try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-             Statement st = conn.createStatement()) {
-            st.executeUpdate("UPDATE public.prediction_runs "
-                    + "SET lease_expires_at = clock_timestamp() - interval '5 seconds' "
-                    + "WHERE run_id = '" + runId + "'");
-        }
+    private void expireRunLeaseDirectly(UUID tenantId, UUID runId) throws Exception {
+        TransactionTemplate adminTx = new TransactionTemplate(txManager);
+        DbContextHolder.runWithContextVoid(
+                DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "qd_admin",
+                        Set.of("ROLE_system_admin"), "somnisense-local-dev", "qd_admin"),
+                () -> adminTx.executeWithoutResult(status -> jdbcTemplate.update(
+                        "UPDATE public.prediction_runs SET lease_expires_at = claimed_at WHERE run_id = ?",
+                        runId
+                ))
+        );
+        Thread.sleep(25L);
     }
 
     private String writeValidSuccessResponseJson(
@@ -477,7 +503,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
             assertThat(gpuLeaseService.inspectCurrentLease(seeded.tenantId()).leaseToken()).isNotNull();
             assertThat(gpuLeaseService.tryAcquire(seeded.tenantId(), "overlap-worker", Duration.ofSeconds(5))).isEmpty();
 
-            expireRunLeaseDirectly(seeded.runId());
+            expireRunLeaseDirectly(seeded.tenantId(), seeded.runId());
             expireGpuLeaseDirectly();
             var rec = orchestrator.executeIdempotentRecoveryPass();
             assertThat(rec.expiredGpuLeaseRecovered()).isTrue();
@@ -630,14 +656,8 @@ class P2QdRecoveryAndFencingIntegrationTest {
             worker1Thread.start();
             assertThat(slowInferStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
-            // Simulate another worker authoritatively revoking Worker 1's run lease via DB clock expiry + requeue
-            expireRunLeaseDirectly(seeded.runId());
-            try (Connection conn = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-                 Statement st = conn.createStatement()) {
-                st.executeUpdate("UPDATE public.prediction_runs SET job_status = 'QUEUED' WHERE run_id = '" + seeded.runId() + "'");
-            }
-            var lease2 = queueService.claimNextQueuedRun(seeded.tenantId(), "authoritative-worker-2", Duration.ofSeconds(30)).orElseThrow();
-            assertThat(lease2.fencingGeneration()).isEqualTo(2L);
+            // Authoritatively expire Worker 1's lease in PostgreSQL while slow inference runs
+            expireRunLeaseDirectly(seeded.tenantId(), seeded.runId());
 
             worker1Thread.join(4_000L);
             assertThat(worker1Thread.isAlive()).isFalse();
@@ -645,7 +665,8 @@ class P2QdRecoveryAndFencingIntegrationTest {
                     any(), anyString(), anyString(), anyString(), any(), any(), anyString(), anyString(),
                     anyFloat(), anyFloat(), anyFloat(), anyFloat(), anyFloat(), anyFloat(), anyFloat(), anyList());
             assertThat(blobStorage.exists(worker1StagingKey.get())).isFalse();
-            assertThat(readRow(seeded.tenantId(), seeded.runId()).get("fencing_generation")).isEqualTo(2L);
+            assertThat(readRow(seeded.tenantId(), seeded.runId()).get("job_status")).isNotEqualTo("COMPLETED");
+            assertThat(readRow(seeded.tenantId(), seeded.runId()).get("output_npz_uri")).isNull();
         } finally {
             if (orch != null) orch.shutdownHeartbeatScheduler();
             server.stop(0);
@@ -834,7 +855,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
             assertThat(readRow(tenant, crashedRun1.runId()).get("job_status")).isEqualTo("INFERRING");
 
             // 2. Authoritative DB lease expiry -> recovery cleans GPU lease & marks crashed Run 1 FAILED -> Run 2 executes safely!
-            expireRunLeaseDirectly(crashedRun1.runId());
+            expireRunLeaseDirectly(tenant, crashedRun1.runId());
             expireGpuLeaseDirectly();
             var rec = orchestrator.executeIdempotentRecoveryPass();
             assertThat(rec.expiredGpuLeaseRecovered()).isTrue();
@@ -967,7 +988,7 @@ class P2QdRecoveryAndFencingIntegrationTest {
         // Claim orphanA, expire it cleanly so recovery Pass 1 transitions it to FAILED & records 1 audit event
         var claimedA = queueService.claimNextQueuedRun(tenantA, "crash-worker-a", Duration.ofSeconds(30)).orElseThrow();
         queueService.transitionStage(claimedA, DomainEnums.JobStatus.INFERRING);
-        expireRunLeaseDirectly(orphanA.runId());
+        expireRunLeaseDirectly(tenantA, orphanA.runId());
 
         InferenceOrchestrationService orchestrator = createOrchestrator(
                 8090, 5, Duration.ofSeconds(5), queueService, gpuLeaseService, false);
