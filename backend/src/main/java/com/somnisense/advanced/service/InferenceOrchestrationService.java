@@ -320,7 +320,26 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
      */
     public RecoveryPassResult executeIdempotentRecoveryPass() {
         synchronized (startupRecoveryLock) {
-            return runStartupRecoveryAttemptLocked(0);
+            if (!startupRecoveryCompleted.get()) {
+                return runStartupRecoveryAttemptLocked(0);
+            }
+            try {
+                return performTenantScopedRecoveryPass();
+            } catch (RuntimeException ex) {
+                String boundedCode = isTransientDatabaseFailure(ex)
+                        ? "STARTUP_RECOVERY_DB_TRANSIENT"
+                        : "STARTUP_RECOVERY_FAILED";
+                TelemetryLog.warn(log, "QUEUE_STARTUP_RECOVERY_FAILED", "error", boundedCode);
+                return new RecoveryPassResult(
+                        StartupRecoveryStatus.FAILED_EXHAUSTED,
+                        0,
+                        false,
+                        0,
+                        0,
+                        0,
+                        boundedCode
+                );
+            }
         }
     }
 
@@ -918,6 +937,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 }
 
                 GpuResourceLeaseService.GpuLeaseHandle gpuLease = null;
+                long leaseBaselineNanos = System.nanoTime();
                 if (gpuLeaseService != null) {
                     String gpuOwner = workerId + ":tenant:" + tenantId;
                     Optional<GpuResourceLeaseService.GpuLeaseHandle> maybeGpu =
@@ -961,7 +981,10 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                     break;
                 }
 
-                boolean requeuedForRetry = executeClaimedLease(claimed.get(), gpuLease, leaseDuration, claimStartedNanos);
+                long effectiveBaselineNanos = gpuLease != null
+                        ? ((leaseBaselineNanos - claimStartedNanos) <= 0L ? leaseBaselineNanos : claimStartedNanos)
+                        : claimStartedNanos;
+                boolean requeuedForRetry = executeClaimedLease(claimed.get(), gpuLease, leaseDuration, effectiveBaselineNanos);
                 if (requeuedForRetry) {
                     if (durableQueueService.hasClaimableQueuedRuns(tenantId)) {
                         busyAttempt = 0;

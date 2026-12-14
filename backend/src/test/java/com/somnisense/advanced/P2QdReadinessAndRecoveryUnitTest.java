@@ -229,6 +229,17 @@ class P2QdReadinessAndRecoveryUnitTest {
             // 3. After completion, duplicate recoverOrphanedRunsOnStartup preserves single-shot M3-C guard
             assertThatThrownBy(orchestrator::recoverOrphanedRunsOnStartup)
                     .isInstanceOf(IllegalStateException.class);
+
+            // 4. Post-completion transient DB failure on executeIdempotentRecoveryPass must NOT flip readiness back to REFUSING_TRAFFIC
+            int publishedBefore = publishedStates.size();
+            when(queue.discoverActiveTenants())
+                    .thenThrow(new CannotCreateTransactionException("Post-completion transient outage", new SQLException("down", "08006")));
+            var postFail = orchestrator.executeIdempotentRecoveryPass();
+            assertThat(postFail.status()).isEqualTo(InferenceOrchestrationService.StartupRecoveryStatus.FAILED_EXHAUSTED);
+            assertThat(postFail.errorCode()).isEqualTo("STARTUP_RECOVERY_DB_TRANSIENT");
+            assertThat(orchestrator.getStartupRecoveryState().status())
+                    .isEqualTo(InferenceOrchestrationService.StartupRecoveryStatus.COMPLETED);
+            assertThat(publishedStates).hasSize(publishedBefore);
         } finally {
             orchestrator.shutdownHeartbeatScheduler();
         }

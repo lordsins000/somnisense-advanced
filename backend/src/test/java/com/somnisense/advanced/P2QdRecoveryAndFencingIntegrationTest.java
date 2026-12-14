@@ -459,7 +459,6 @@ class P2QdRecoveryAndFencingIntegrationTest {
                 .when(queueSpy).renewLease(any(), any());
 
         CountDownLatch inferEntered = new CountDownLatch(1);
-        AtomicBoolean downstreamSawInterrupt = new AtomicBoolean(false);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/v1/infer", ex -> {
             try {
@@ -470,7 +469,6 @@ class P2QdRecoveryAndFencingIntegrationTest {
                 ex.sendResponseHeaders(200, out.length);
                 ex.getResponseBody().write(out);
             } catch (Exception ignored) {
-                downstreamSawInterrupt.set(true);
             } finally {
                 ex.close();
             }
