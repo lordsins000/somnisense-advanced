@@ -715,11 +715,14 @@ class P2QeConsolidatedIntegrationFailureTest {
                     objectMapper.readTree(userRetryRes.getResponse().getContentAsString()).get("runId").asString());
             assertThat(run2Id).isNotEqualTo(run1Id);
 
-            // Release slow Run 1 server work, expire retained GPU lease, recover expired GPU -> Run 2 drains & completes!
+            assertThat(readRunSnapshot(tenantC, run2Id).status()).isEqualTo("QUEUED");
+            assertThat(gpuLeaseService.recoverExpiredGpuLease()).isFalse();
+
+            // Release slow Run 1 server work and expire retained GPU lease; either explicit recovery OR run2 busy-retry reclaims the expired lease
             releaseInfer.countDown();
             waitUntil(() -> ACTIVE_INFER.get() == 0, 5_000L);
             expireGpuLeaseDirectly();
-            assertThat(gpuLeaseService.recoverExpiredGpuLease()).isTrue();
+            gpuLeaseService.recoverExpiredGpuLease();
 
             RunSnapshot run2Done = waitForRunCompleted(tenantC, run2Id, 15_000L);
             assertThat(run2Done.errorCode()).isNull();
