@@ -25,6 +25,7 @@ import com.somnisense.advanced.web.ApiDtos;
 import com.somnisense.advanced.web.ApiExceptions;
 import com.somnisense.advanced.web.RequestCorrelation;
 import com.somnisense.advanced.web.TelemetryLog;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
@@ -42,18 +43,24 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import jakarta.persistence.PersistenceException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.availability.AvailabilityChangeEvent;
+import org.springframework.boot.availability.ReadinessState;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.core.task.TaskRejectedException;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -61,6 +68,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -115,7 +123,47 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     private final TaskExecutor inferenceExecutor;
     private final TenantRepository tenantRepository;
     private final SessionTenantMapRepository sessionTenantMapRepository;
-    private final AtomicBoolean startupRecoveryExecuted = new AtomicBoolean(false);
+    public enum HeartbeatOwnershipState {
+        CONFIRMED,
+        UNCERTAIN,
+        AUTHORITATIVELY_LOST
+    }
+
+    public enum StartupRecoveryStatus {
+        NOT_STARTED,
+        IN_PROGRESS,
+        COMPLETED,
+        RETRY_SCHEDULED,
+        FAILED_EXHAUSTED
+    }
+
+    public record StartupRecoveryState(
+            StartupRecoveryStatus status,
+            int attempts,
+            String lastErrorCode,
+            Instant lastAttemptAt,
+            Instant completedAt
+    ) {
+    }
+
+    public record RecoveryPassResult(
+            StartupRecoveryStatus status,
+            int activeTenantsProcessed,
+            boolean expiredGpuLeaseRecovered,
+            int untouchedUnclaimedQueued,
+            int requeuedExpiredQueued,
+            int failedExpiredOrOrphanedRuns,
+            String errorCode
+    ) {
+    }
+
+    private final AtomicBoolean startupRecoveryCompleted = new AtomicBoolean(false);
+    private final AtomicBoolean startupRecoveryObserved = new AtomicBoolean(false);
+    private final Object startupRecoveryLock = new Object();
+    private final AtomicReference<StartupRecoveryState> startupRecoveryState = new AtomicReference<>(
+            new StartupRecoveryState(StartupRecoveryStatus.NOT_STARTED, 0, "NONE", null, null)
+    );
+    private final AtomicReference<ScheduledFuture<?>> pendingStartupRecoveryRetry = new AtomicReference<>();
     private final TransactionTemplate readTx;
     private final TransactionTemplate writeTx;
     private final Semaphore inferenceConcurrencyGuard = new Semaphore(1);
@@ -126,10 +174,19 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     });
     private volatile DurableInferenceQueueService durableQueueService;
     private volatile GpuResourceLeaseService gpuLeaseService;
+    private volatile ApplicationEventPublisher applicationEventPublisher;
     private final ConcurrentHashMap<UUID, AtomicBoolean> pendingBusyReschedules = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DelayedRetryWakeup> pendingDelayedRetryWakeups = new ConcurrentHashMap<>();
     private volatile long busyRetryBaseDelayMillis = 2_000L;
     private volatile long busyRetryMaxDelayMillis = 15_000L;
+    private volatile long heartbeatIntervalMillis = Math.max(5L, GpuResourceLeaseService.DEFAULT_HEARTBEAT_INTERVAL.toSeconds()) * 1_000L;
+    private volatile Duration workerLeaseDuration = GpuResourceLeaseService.DEFAULT_LEASE_DURATION;
+    private volatile long heartbeatSafetyMarginMillis = 5_000L;
+    private volatile int maxHeartbeatTransientRetriesPerTick = 3;
+    private volatile long heartbeatTransientRetryDelayMillis = 250L;
+    private volatile long startupRecoveryRetryBaseDelayMillis = 2_000L;
+    private volatile long startupRecoveryRetryMaxDelayMillis = 30_000L;
+    private volatile int maxStartupRecoveryAttempts = 5;
 
     private static final class DelayedRetryWakeup {
         ScheduledFuture<?> future;
@@ -189,23 +246,221 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
         this.operationalMetrics = operationalMetrics;
     }
 
+    @Autowired(required = false)
+    public void setApplicationEventPublisher(ApplicationEventPublisher applicationEventPublisher) {
+        this.applicationEventPublisher = applicationEventPublisher;
+    }
+
+    public void setHeartbeatPolicyForTesting(
+            Duration heartbeatInterval,
+            Duration leaseDuration,
+            Duration safetyMargin,
+            int maxTransientRetriesPerTick,
+            Duration transientRetryDelay
+    ) {
+        this.heartbeatIntervalMillis = Math.max(20L, heartbeatInterval != null ? heartbeatInterval.toMillis() : 20_000L);
+        this.workerLeaseDuration = leaseDuration != null && leaseDuration.toMillis() >= 200L
+                ? leaseDuration
+                : GpuResourceLeaseService.DEFAULT_LEASE_DURATION;
+        this.heartbeatSafetyMarginMillis = Math.max(50L, safetyMargin != null ? safetyMargin.toMillis() : 5_000L);
+        this.maxHeartbeatTransientRetriesPerTick = Math.max(0, maxTransientRetriesPerTick);
+        this.heartbeatTransientRetryDelayMillis = Math.max(10L, transientRetryDelay != null ? transientRetryDelay.toMillis() : 250L);
+    }
+
+    public void setStartupRecoveryPolicyForTesting(
+            Duration retryBaseDelay,
+            Duration retryMaxDelay,
+            int maxAttempts
+    ) {
+        this.startupRecoveryRetryBaseDelayMillis = Math.max(25L, retryBaseDelay != null ? retryBaseDelay.toMillis() : 2_000L);
+        this.startupRecoveryRetryMaxDelayMillis = Math.max(
+                this.startupRecoveryRetryBaseDelayMillis,
+                retryMaxDelay != null ? retryMaxDelay.toMillis() : 30_000L
+        );
+        this.maxStartupRecoveryAttempts = Math.max(1, maxAttempts);
+    }
+
+    public StartupRecoveryState getStartupRecoveryState() {
+        return startupRecoveryState.get();
+    }
+
     @jakarta.annotation.PreDestroy
     public void shutdownHeartbeatScheduler() {
+        ScheduledFuture<?> retryFuture = pendingStartupRecoveryRetry.getAndSet(null);
+        if (retryFuture != null) {
+            retryFuture.cancel(false);
+        }
         heartbeatScheduler.shutdownNow();
+    }
+
+    @EventListener
+    public void guardReadinessOnAvailabilityChange(AvailabilityChangeEvent<ReadinessState> event) {
+        if (event != null
+                && event.getState() == ReadinessState.ACCEPTING_TRAFFIC
+                && startupRecoveryObserved.get()
+                && !startupRecoveryCompleted.get()
+                && applicationEventPublisher != null) {
+            AvailabilityChangeEvent.publish(applicationEventPublisher, this, ReadinessState.REFUSING_TRAFFIC);
+        }
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void recoverOrphanedRunsOnStartup() {
-        if (!startupRecoveryExecuted.compareAndSet(false, true)) {
-            throw new IllegalStateException("Startup orphan recovery has already executed and cannot be re-invoked post-startup.");
+        synchronized (startupRecoveryLock) {
+            startupRecoveryObserved.set(true);
+            if (startupRecoveryCompleted.get()) {
+                throw new IllegalStateException("Startup orphan recovery has already executed and cannot be re-invoked post-startup.");
+            }
+            runStartupRecoveryAttemptLocked(0);
         }
+    }
+
+    /**
+     * Thread-safe, idempotent orphan recovery pass safe for repeated invocation without duplicate audits or result edits.
+     */
+    public RecoveryPassResult executeIdempotentRecoveryPass() {
+        synchronized (startupRecoveryLock) {
+            return runStartupRecoveryAttemptLocked(0);
+        }
+    }
+
+    private RecoveryPassResult runStartupRecoveryAttemptLocked(int attemptIndex) {
+        int attemptNumber = attemptIndex + 1;
+        Instant attemptAt = Instant.now();
+        startupRecoveryState.set(new StartupRecoveryState(
+                StartupRecoveryStatus.IN_PROGRESS,
+                attemptNumber,
+                "NONE",
+                attemptAt,
+                startupRecoveryState.get().completedAt()
+        ));
+        try {
+            RecoveryPassResult counts = performTenantScopedRecoveryPass();
+            Instant doneAt = Instant.now();
+            startupRecoveryCompleted.set(true);
+            ScheduledFuture<?> existing = pendingStartupRecoveryRetry.getAndSet(null);
+            if (existing != null) {
+                existing.cancel(false);
+            }
+            startupRecoveryState.set(new StartupRecoveryState(
+                    StartupRecoveryStatus.COMPLETED,
+                    attemptNumber,
+                    "NONE",
+                    attemptAt,
+                    doneAt
+            ));
+            publishReadiness(ReadinessState.ACCEPTING_TRAFFIC);
+            return new RecoveryPassResult(
+                    StartupRecoveryStatus.COMPLETED,
+                    counts.activeTenantsProcessed(),
+                    counts.expiredGpuLeaseRecovered(),
+                    counts.untouchedUnclaimedQueued(),
+                    counts.requeuedExpiredQueued(),
+                    counts.failedExpiredOrOrphanedRuns(),
+                    "NONE"
+            );
+        } catch (RuntimeException ex) {
+            publishReadiness(ReadinessState.REFUSING_TRAFFIC);
+            boolean transientDb = isTransientDatabaseFailure(ex);
+            String boundedCode = transientDb ? "STARTUP_RECOVERY_DB_TRANSIENT" : "STARTUP_RECOVERY_FAILED";
+            if (transientDb && attemptNumber < maxStartupRecoveryAttempts && !heartbeatScheduler.isShutdown()) {
+                long delayMs = computeBoundedStartupRecoveryDelayMillis(attemptIndex);
+                startupRecoveryState.set(new StartupRecoveryState(
+                        StartupRecoveryStatus.RETRY_SCHEDULED,
+                        attemptNumber,
+                        boundedCode,
+                        attemptAt,
+                        null
+                ));
+                TelemetryLog.warn(log, "QUEUE_STARTUP_RECOVERY_DEFERRED", "retrying", boundedCode);
+                scheduleStartupRecoveryRetryLocked(attemptIndex + 1, delayMs);
+                return new RecoveryPassResult(
+                        StartupRecoveryStatus.RETRY_SCHEDULED,
+                        0,
+                        false,
+                        0,
+                        0,
+                        0,
+                        boundedCode
+                );
+            }
+            String exhaustedCode = transientDb ? "STARTUP_RECOVERY_EXHAUSTED" : "STARTUP_RECOVERY_FAILED";
+            startupRecoveryState.set(new StartupRecoveryState(
+                    StartupRecoveryStatus.FAILED_EXHAUSTED,
+                    attemptNumber,
+                    exhaustedCode,
+                    attemptAt,
+                    null
+            ));
+            TelemetryLog.warn(log, "QUEUE_STARTUP_RECOVERY_FAILED", "error", exhaustedCode);
+            return new RecoveryPassResult(
+                    StartupRecoveryStatus.FAILED_EXHAUSTED,
+                    0,
+                    false,
+                    0,
+                    0,
+                    0,
+                    exhaustedCode
+            );
+        }
+    }
+
+    private void scheduleStartupRecoveryRetryLocked(int nextAttemptIndex, long delayMs) {
+        if (heartbeatScheduler.isShutdown()) {
+            return;
+        }
+        ScheduledFuture<?> prior = pendingStartupRecoveryRetry.getAndSet(null);
+        if (prior != null && !prior.isDone()) {
+            prior.cancel(false);
+        }
+        try {
+            final AtomicReference<ScheduledFuture<?>> scheduledRef = new AtomicReference<>();
+            ScheduledFuture<?> scheduled = heartbeatScheduler.schedule(() -> {
+                synchronized (startupRecoveryLock) {
+                    if (pendingStartupRecoveryRetry.get() == scheduledRef.get()) {
+                        pendingStartupRecoveryRetry.set(null);
+                    }
+                    if (heartbeatScheduler.isShutdown() || startupRecoveryCompleted.get()) {
+                        return;
+                    }
+                    runStartupRecoveryAttemptLocked(nextAttemptIndex);
+                }
+            }, delayMs, TimeUnit.MILLISECONDS);
+            pendingStartupRecoveryRetry.set(scheduled);
+            scheduledRef.set(scheduled);
+        } catch (RejectedExecutionException ignored) {
+            // Shutdown racing with retry scheduling leaves readiness REFUSING_TRAFFIC cleanly.
+        }
+    }
+
+    private long computeBoundedStartupRecoveryDelayMillis(int attemptIndex) {
+        int shift = Math.min(Math.max(0, attemptIndex), 10);
+        long base = Math.max(25L, startupRecoveryRetryBaseDelayMillis);
+        long max = Math.max(base, startupRecoveryRetryMaxDelayMillis);
+        return Math.min(max, base * (1L << shift));
+    }
+
+    private void publishReadiness(ReadinessState state) {
+        if (applicationEventPublisher != null && state != null) {
+            AvailabilityChangeEvent.publish(applicationEventPublisher, this, state);
+        }
+    }
+
+    private RecoveryPassResult performTenantScopedRecoveryPass() {
         if (durableQueueService != null) {
+            boolean gpuRecovered = false;
             if (gpuLeaseService != null) {
-                gpuLeaseService.recoverExpiredGpuLease();
+                gpuRecovered = gpuLeaseService.recoverExpiredGpuLease();
             }
             List<UUID> activeTenants = durableQueueService.discoverActiveTenants();
+            int totalUntouchedQueued = 0;
+            int totalRequeued = 0;
+            int totalFailed = 0;
             for (UUID tenantId : activeTenants) {
                 DurableInferenceQueueService.RecoverySummary summary = durableQueueService.recoverTenantRuns(tenantId);
+                totalUntouchedQueued += summary.untouchedUnclaimedQueued();
+                totalRequeued += summary.requeuedExpiredQueued();
+                totalFailed += summary.failedExpiredOrOrphanedRuns();
                 if (summary.requeuedExpiredQueued() > 0 || summary.failedExpiredOrOrphanedRuns() > 0) {
                     TelemetryLog.warn(log, "QUEUE_STARTUP_RECOVERY", "success", "");
                 }
@@ -221,7 +476,15 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                     }
                 }
             }
-            return;
+            return new RecoveryPassResult(
+                    StartupRecoveryStatus.COMPLETED,
+                    activeTenants.size(),
+                    gpuRecovered,
+                    totalUntouchedQueued,
+                    totalRequeued,
+                    totalFailed,
+                    "NONE"
+            );
         }
         Authentication recoveryAuth = new UsernamePasswordAuthenticationToken(
                 "system_recovery",
@@ -241,12 +504,13 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 })
         );
         if (activeTenantIds == null) {
-            return;
+            return new RecoveryPassResult(StartupRecoveryStatus.COMPLETED, 0, false, 0, 0, 0, "NONE");
         }
+        int totalFailed = 0;
         for (UUID tenantId : activeTenantIds) {
-            DbContextHolder.runWithContextVoid(
+            int recoveredForTenant = DbContextHolder.runWithContext(
                     DbExecutionContext.systemRecovery(tenantId),
-                    () -> writeTx.executeWithoutResult(status -> {
+                    () -> writeTx.execute(status -> {
                         List<PredictionRunEntity> orphans = runRepository.findAllByJobStatusIn(ACTIVE_NON_TERMINAL_STATUSES);
                         for (PredictionRunEntity run : orphans) {
                             run.markFailed("ORPHANED_BY_RESTART");
@@ -261,9 +525,20 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                             );
                             TelemetryLog.warn(log, "QUEUE_ORPHAN_RECOVERY", "success", "ORPHANED_BY_RESTART");
                         }
+                        return orphans.size();
                     })
             );
+            totalFailed += recoveredForTenant;
         }
+        return new RecoveryPassResult(
+                StartupRecoveryStatus.COMPLETED,
+                activeTenantIds.size(),
+                false,
+                0,
+                0,
+                totalFailed,
+                "NONE"
+        );
     }
 
     @Override
@@ -633,7 +908,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
             return;
         }
         String workerId = "backend-worker-" + ProcessHandle.current().pid();
-        Duration leaseDuration = GpuResourceLeaseService.DEFAULT_LEASE_DURATION;
+        Duration leaseDuration = this.workerLeaseDuration;
         try {
             while (!Thread.currentThread().isInterrupted()) {
                 if (!durableQueueService.hasClaimableQueuedRuns(tenantId)) {
@@ -656,34 +931,37 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 }
 
                 Optional<DurableInferenceQueueService.ClaimedRunLease> claimed;
+                long claimStartedNanos;
                 try {
-                    if (fastApiClient != null && fastApiClient.isCudaExecutionBusy()) {
-                        TelemetryLog.info(log, "QUEUE_DEFERRED", "deferred", "CUDA_INFERENCE_BUSY", 0L);
-                        if (gpuLease != null && gpuLeaseService != null) {
-                            gpuLeaseService.releaseLeaseSafely(gpuLease);
-                            gpuLease = null;
-                        }
+                    if (fastApiClient != null && !fastApiClient.isInferenceServiceReady()) {
+                        TelemetryLog.info(log, "QUEUE_DEFERRED", "deferred", "INFERENCE_SERVICE_NOT_READY", 0L);
+                        releaseUnusedGpuLease(gpuLease);
+                        gpuLease = null;
                         scheduleBoundedBusyReschedule(tenantId, busyAttempt);
                         break;
                     }
+                    if (fastApiClient != null && fastApiClient.isCudaExecutionBusy()) {
+                        TelemetryLog.info(log, "QUEUE_DEFERRED", "deferred", "CUDA_INFERENCE_BUSY", 0L);
+                        releaseUnusedGpuLease(gpuLease);
+                        gpuLease = null;
+                        scheduleBoundedBusyReschedule(tenantId, busyAttempt);
+                        break;
+                    }
+                    claimStartedNanos = System.nanoTime();
                     claimed = durableQueueService.claimNextQueuedRun(tenantId, workerId, leaseDuration);
                 } catch (Throwable preClaimEx) {
-                    if (gpuLease != null && gpuLeaseService != null) {
-                        gpuLeaseService.releaseLeaseSafely(gpuLease);
-                    }
+                    releaseUnusedGpuLease(gpuLease);
                     throw preClaimEx;
                 }
 
                 if (claimed.isEmpty()) {
-                    if (gpuLease != null && gpuLeaseService != null) {
-                        gpuLeaseService.releaseLeaseSafely(gpuLease);
-                    }
+                    releaseUnusedGpuLease(gpuLease);
                     durableQueueService.findNextDelayedRetryWait(tenantId)
                             .ifPresent(wait -> scheduleDelayedRetryWakeup(tenantId, wait));
                     break;
                 }
 
-                boolean requeuedForRetry = executeClaimedLease(claimed.get(), gpuLease, leaseDuration);
+                boolean requeuedForRetry = executeClaimedLease(claimed.get(), gpuLease, leaseDuration, claimStartedNanos);
                 if (requeuedForRetry) {
                     if (durableQueueService.hasClaimableQueuedRuns(tenantId)) {
                         busyAttempt = 0;
@@ -782,7 +1060,8 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     private boolean executeClaimedLease(
             DurableInferenceQueueService.ClaimedRunLease initialLease,
             GpuResourceLeaseService.GpuLeaseHandle preAcquiredGpuLease,
-            Duration leaseDuration
+            Duration leaseDuration,
+            long claimStartedNanos
     ) {
         String attemptCorrelationId = java.util.UUID.randomUUID().toString();
         org.slf4j.MDC.put(RequestCorrelation.MDC_KEY, attemptCorrelationId);
@@ -791,37 +1070,61 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
         AtomicReference<InferenceRetryPolicy.ExecutionPhase> executionPhase = new AtomicReference<>(
                 InferenceRetryPolicy.ExecutionPhase.BEFORE_DISPATCH
         );
-        AtomicBoolean leaseLost = new AtomicBoolean(false);
+        AtomicReference<HeartbeatOwnershipState> ownershipState = new AtomicReference<>(HeartbeatOwnershipState.CONFIRMED);
+        AtomicBoolean gpuOwnershipLost = new AtomicBoolean(false);
         AtomicBoolean retainGpuLeaseOnTimeout = new AtomicBoolean(false);
+        AtomicBoolean downstreamCancellationRequested = new AtomicBoolean(false);
+        AtomicBoolean inCancellableHttpWait = new AtomicBoolean(false);
+        AtomicBoolean executionFinished = new AtomicBoolean(false);
+        Object renewalLock = new Object();
+        Object httpWaitLock = new Object();
+        Thread executionThread = Thread.currentThread();
+        AtomicLong confirmedDeadlineMonoNanos = new AtomicLong(claimStartedNanos + leaseDuration.toNanos());
+        AtomicReference<ScheduledFuture<?>> heartbeatTaskRef = new AtomicReference<>();
         String stagingOutputNpzUri = initialLease.stagingOutputNpzKey();
-        long heartbeatPeriodSeconds = Math.max(5L, GpuResourceLeaseService.DEFAULT_HEARTBEAT_INTERVAL.toSeconds());
+        long periodMillis = Math.max(20L, this.heartbeatIntervalMillis);
 
         ScheduledFuture<?> heartbeatTask = heartbeatScheduler.scheduleAtFixedRate(() -> {
             org.slf4j.MDC.put(RequestCorrelation.MDC_KEY, attemptCorrelationId);
             try {
-            if (leaseLost.get()) {
-                return;
-            }
-            try {
-                DurableInferenceQueueService.ClaimedRunLease renewed =
-                        durableQueueService.renewLease(leaseRef.get(), leaseDuration);
-                leaseRef.set(renewed);
-                synchronized (gpuLeaseRef) {
-                    GpuResourceLeaseService.GpuLeaseHandle heldGpu = gpuLeaseRef.get();
-                    if (heldGpu != null && gpuLeaseService != null) {
-                        gpuLeaseRef.set(gpuLeaseService.renewLease(heldGpu, leaseDuration));
-                    }
+                if (executionFinished.get()) {
+                    return;
                 }
-            } catch (Exception ex) {
-                leaseLost.set(true);
-                TelemetryLog.warn(log, "WORKER_HEARTBEAT_STOPPED", "error", "LEASE_RENEWAL_FAILED");
-            }
+                attemptLeaseRenewalTick(
+                        leaseRef,
+                        gpuLeaseRef,
+                        leaseDuration,
+                        ownershipState,
+                        gpuOwnershipLost,
+                        confirmedDeadlineMonoNanos,
+                        heartbeatTaskRef,
+                        renewalLock,
+                        httpWaitLock,
+                        inCancellableHttpWait,
+                        downstreamCancellationRequested,
+                        executionThread
+                );
             } finally {
                 org.slf4j.MDC.remove(RequestCorrelation.MDC_KEY);
             }
-        }, heartbeatPeriodSeconds, heartbeatPeriodSeconds, TimeUnit.SECONDS);
+        }, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
+        heartbeatTaskRef.set(heartbeatTask);
 
         try {
+            ensureOwnershipConfirmedOrVerify(
+                    leaseRef,
+                    gpuLeaseRef,
+                    leaseDuration,
+                    ownershipState,
+                    gpuOwnershipLost,
+                    confirmedDeadlineMonoNanos,
+                    heartbeatTaskRef,
+                    renewalLock,
+                    httpWaitLock,
+                    inCancellableHttpWait,
+                    downstreamCancellationRequested,
+                    executionThread
+            );
             DurableInferenceQueueService.ClaimedRunLease lease = leaseRef.get();
             durableQueueService.transitionStage(lease, DomainEnums.JobStatus.LOADING_CHECKPOINTS);
             DurableInferenceQueueService.ClaimedRunInputs inputs = durableQueueService.loadClaimedRunInputs(lease);
@@ -831,6 +1134,20 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 acquiredGpuLease = gpuLeaseRef.get();
             }
             if (acquiredGpuLease == null && gpuLeaseService != null) {
+                ensureOwnershipConfirmedOrVerify(
+                        leaseRef,
+                        gpuLeaseRef,
+                        leaseDuration,
+                        ownershipState,
+                        gpuOwnershipLost,
+                        confirmedDeadlineMonoNanos,
+                        heartbeatTaskRef,
+                        renewalLock,
+                        httpWaitLock,
+                        inCancellableHttpWait,
+                        downstreamCancellationRequested,
+                        executionThread
+                );
                 String gpuOwner = lease.workerId() + ":run:" + lease.runId() + ":attempt:" + lease.attemptCount();
                 acquiredGpuLease = gpuLeaseService.tryAcquire(lease.tenantId(), gpuOwner, leaseDuration)
                         .orElseThrow(() -> new ApiExceptions.UpstreamInferenceException(
@@ -845,7 +1162,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
 
             FastApiInferenceClient.FastApiInferResponse resp;
             try {
-                durableQueueService.transitionStage(lease, DomainEnums.JobStatus.INFERRING);
+                durableQueueService.transitionStage(leaseRef.get(), DomainEnums.JobStatus.INFERRING);
                 FastApiInferenceClient.FastApiInferRequest inferRequest = new FastApiInferenceClient.FastApiInferRequest(
                         lease.runId(),
                         lease.sessionId(),
@@ -873,15 +1190,34 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 if (operationalMetrics != null) operationalMetrics.gpuActive(true);
                 try {
                     executionPhase.set(InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT);
-                    resp = acquiredGpuLease != null
-                            ? fastApiClient.inferWithGpuLease(
-                                    inferRequest,
-                                    acquiredGpuLease.leaseToken(),
-                                    acquiredGpuLease.fencingGeneration()
-                            )
-                            : fastApiClient.infer(inferRequest);
-                    executionPhase.set(InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED);
-                    if (operationalMetrics != null) operationalMetrics.inference(Duration.ofNanos(System.nanoTime() - inferenceStarted), true);
+                    synchronized (httpWaitLock) {
+                        if (ownershipState.get() == HeartbeatOwnershipState.AUTHORITATIVELY_LOST) {
+                            throw new DurableInferenceQueueService.StaleWorkerLeaseException(
+                                    "Worker ownership lost prior to inference dispatch for run " + lease.runId());
+                        }
+                        inCancellableHttpWait.set(true);
+                    }
+                    try {
+                        GpuResourceLeaseService.GpuLeaseHandle activeGpu;
+                        synchronized (gpuLeaseRef) {
+                            activeGpu = gpuLeaseRef.get();
+                        }
+                        resp = activeGpu != null
+                                ? fastApiClient.inferWithGpuLease(
+                                        inferRequest,
+                                        activeGpu.leaseToken(),
+                                        activeGpu.fencingGeneration()
+                                )
+                                : fastApiClient.infer(inferRequest);
+                        executionPhase.set(InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED);
+                        if (operationalMetrics != null) operationalMetrics.inference(Duration.ofNanos(System.nanoTime() - inferenceStarted), true);
+                    } finally {
+                        synchronized (httpWaitLock) {
+                            inCancellableHttpWait.set(false);
+                            // Clear cancellation interrupt immediately so DB/blob cleanup never executes interrupted.
+                            Thread.interrupted();
+                        }
+                    }
                 } catch (RuntimeException ex) {
                     if (operationalMetrics != null) operationalMetrics.inference(Duration.ofNanos(System.nanoTime() - inferenceStarted), false);
                     throw ex;
@@ -893,14 +1229,32 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 retainGpuLeaseOnTimeout.set(true);
                 heartbeatTask.cancel(false);
                 throw timeoutEx;
+            } catch (RuntimeException ex) {
+                if (executionPhase.get() == InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT
+                        && (downstreamCancellationRequested.get()
+                                || !(ex instanceof ApiExceptions.UpstreamInferenceException
+                                        || ex instanceof FastApiInferenceClient.InferenceConnectException))) {
+                    retainGpuLeaseOnTimeout.set(true);
+                }
+                throw ex;
             } finally {
-                releaseGpuLeaseIfHeld(gpuLeaseRef, retainGpuLeaseOnTimeout, lease.runId());
+                releaseGpuLeaseIfHeld(gpuLeaseRef, retainGpuLeaseOnTimeout, gpuOwnershipLost, lease.runId());
             }
 
-            if (leaseLost.get()) {
-                throw new DurableInferenceQueueService.StaleWorkerLeaseException(
-                        "Worker lease lost during inference for run " + lease.runId());
-            }
+            ensureOwnershipConfirmedOrVerify(
+                    leaseRef,
+                    gpuLeaseRef,
+                    leaseDuration,
+                    ownershipState,
+                    gpuOwnershipLost,
+                    confirmedDeadlineMonoNanos,
+                    heartbeatTaskRef,
+                    renewalLock,
+                    httpWaitLock,
+                    inCancellableHttpWait,
+                    downstreamCancellationRequested,
+                    executionThread
+            );
 
             if (!lease.runId().equals(resp.run_id())
                     || !lease.sessionId().equals(resp.session_id())
@@ -915,7 +1269,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 );
             }
 
-            durableQueueService.transitionStage(lease, DomainEnums.JobStatus.POSTPROCESSING);
+            durableQueueService.transitionStage(leaseRef.get(), DomainEnums.JobStatus.POSTPROCESSING);
 
             if (!blobStorage.verifySha256(stagingOutputNpzUri, resp.output_npz_sha256())) {
                 auditService.recordIndependent(null, "RUN_NPZ_CHECKSUM_FAIL", "run:" + lease.runId(), DomainEnums.AuditOutcome.ERROR);
@@ -946,6 +1300,21 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                             ))
                             .toList();
 
+            ensureOwnershipConfirmedOrVerify(
+                    leaseRef,
+                    gpuLeaseRef,
+                    leaseDuration,
+                    ownershipState,
+                    gpuOwnershipLost,
+                    confirmedDeadlineMonoNanos,
+                    heartbeatTaskRef,
+                    renewalLock,
+                    httpWaitLock,
+                    inCancellableHttpWait,
+                    downstreamCancellationRequested,
+                    executionThread
+            );
+
             durableQueueService.publishVerifiedResultAndComplete(
                     leaseRef.get(),
                     stagingOutputNpzUri,
@@ -971,35 +1340,267 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
             return false;
         } catch (Throwable ex) {
             blobStorage.deleteCommittedBlob(stagingOutputNpzUri);
-            if (leaseLost.get()) {
-                TelemetryLog.warn(log, "WORKER_FAILURE_SUPPRESSED", "fenced", "LEASE_LOST");
+            HeartbeatOwnershipState finalState = ownershipState.get();
+            if (finalState != HeartbeatOwnershipState.CONFIRMED) {
+                if (executionPhase.get() == InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT) {
+                    retainGpuLeaseOnTimeout.set(true);
+                }
+                TelemetryLog.warn(
+                        log,
+                        "WORKER_FAILURE_SUPPRESSED",
+                        finalState == HeartbeatOwnershipState.UNCERTAIN ? "uncertain" : "fenced",
+                        finalState == HeartbeatOwnershipState.UNCERTAIN ? "OWNERSHIP_UNCERTAIN" : "LEASE_LOST"
+                );
                 return false;
             }
             try {
-                InferenceRetryPolicy.ExecutionPhase phase = leaseLost.get()
-                        ? InferenceRetryPolicy.ExecutionPhase.OWNERSHIP_UNCERTAIN
-                        : executionPhase.get();
+                InferenceRetryPolicy.ExecutionPhase phase = executionPhase.get();
                 return durableQueueService.handleRunExecutionFailure(leaseRef.get(), ex, phase)
                         == DurableInferenceQueueService.FailureDisposition.RETRY_QUEUED;
             } catch (DurableInferenceQueueService.StaleWorkerLeaseException staleEx) {
                 TelemetryLog.warn(log, "WORKER_FAILURE_SUPPRESSED", "fenced", "STALE_WORKER_LEASE");
                 return false;
+            } catch (RuntimeException dbEx) {
+                if (isTransientDatabaseFailure(dbEx)) {
+                    TelemetryLog.warn(log, "WORKER_FAILURE_DEFERRED", "error", "FAILURE_PERSISTENCE_DB_ERROR");
+                    return false;
+                }
+                throw dbEx;
             }
         } finally {
+            executionFinished.set(true);
             heartbeatTask.cancel(false);
-            releaseGpuLeaseIfHeld(gpuLeaseRef, retainGpuLeaseOnTimeout, initialLease.runId());
+            releaseGpuLeaseIfHeld(gpuLeaseRef, retainGpuLeaseOnTimeout, gpuOwnershipLost, initialLease.runId());
             org.slf4j.MDC.remove(RequestCorrelation.MDC_KEY);
+        }
+    }
+
+    private void ensureOwnershipConfirmedOrVerify(
+            AtomicReference<DurableInferenceQueueService.ClaimedRunLease> leaseRef,
+            AtomicReference<GpuResourceLeaseService.GpuLeaseHandle> gpuLeaseRef,
+            Duration leaseDuration,
+            AtomicReference<HeartbeatOwnershipState> ownershipState,
+            AtomicBoolean gpuOwnershipLost,
+            AtomicLong confirmedDeadlineMonoNanos,
+            AtomicReference<ScheduledFuture<?>> heartbeatTaskRef,
+            Object renewalLock,
+            Object httpWaitLock,
+            AtomicBoolean inCancellableHttpWait,
+            AtomicBoolean downstreamCancellationRequested,
+            Thread executionThread
+    ) {
+        HeartbeatOwnershipState cur = ownershipState.get();
+        if (cur == HeartbeatOwnershipState.CONFIRMED) {
+            return;
+        }
+        if (cur == HeartbeatOwnershipState.AUTHORITATIVELY_LOST) {
+            throw new DurableInferenceQueueService.StaleWorkerLeaseException(
+                    "Worker ownership authoritatively lost for run " + leaseRef.get().runId());
+        }
+        boolean verified = attemptLeaseRenewalTick(
+                leaseRef,
+                gpuLeaseRef,
+                leaseDuration,
+                ownershipState,
+                gpuOwnershipLost,
+                confirmedDeadlineMonoNanos,
+                heartbeatTaskRef,
+                renewalLock,
+                httpWaitLock,
+                inCancellableHttpWait,
+                downstreamCancellationRequested,
+                executionThread
+        );
+        if (!verified || ownershipState.get() != HeartbeatOwnershipState.CONFIRMED) {
+            throw new DurableInferenceQueueService.StaleWorkerLeaseException(
+                    "Worker ownership could not be re-verified in database for run " + leaseRef.get().runId());
+        }
+    }
+
+    private boolean attemptLeaseRenewalTick(
+            AtomicReference<DurableInferenceQueueService.ClaimedRunLease> leaseRef,
+            AtomicReference<GpuResourceLeaseService.GpuLeaseHandle> gpuLeaseRef,
+            Duration leaseDuration,
+            AtomicReference<HeartbeatOwnershipState> ownershipState,
+            AtomicBoolean gpuOwnershipLost,
+            AtomicLong confirmedDeadlineMonoNanos,
+            AtomicReference<ScheduledFuture<?>> heartbeatTaskRef,
+            Object renewalLock,
+            Object httpWaitLock,
+            AtomicBoolean inCancellableHttpWait,
+            AtomicBoolean downstreamCancellationRequested,
+            Thread executionThread
+    ) {
+        synchronized (renewalLock) {
+            if (ownershipState.get() == HeartbeatOwnershipState.AUTHORITATIVELY_LOST) {
+                return false;
+            }
+            int maxTries = 1 + Math.max(0, maxHeartbeatTransientRetriesPerTick);
+            long marginNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(50L, heartbeatSafetyMarginMillis));
+            long retrySleepMillis = Math.max(10L, heartbeatTransientRetryDelayMillis);
+            for (int attempt = 0; attempt < maxTries; attempt++) {
+                long remainingNanos = confirmedDeadlineMonoNanos.get() - System.nanoTime();
+                if (remainingNanos <= marginNanos) {
+                    escalateOwnershipLoss(
+                            ownershipState,
+                            heartbeatTaskRef,
+                            httpWaitLock,
+                            inCancellableHttpWait,
+                            downstreamCancellationRequested,
+                            executionThread,
+                            "LEASE_MARGIN_EXHAUSTED"
+                    );
+                    return false;
+                }
+                long callStartedNanos = System.nanoTime();
+                try {
+                    DurableInferenceQueueService.ClaimedRunLease curWorker = leaseRef.get();
+                    DurableInferenceQueueService.ClaimedRunLease renewedWorker =
+                            durableQueueService.renewLease(curWorker, leaseDuration);
+                    if (!curWorker.workerLeaseToken().equals(renewedWorker.workerLeaseToken())
+                            || curWorker.fencingGeneration() != renewedWorker.fencingGeneration()) {
+                        escalateOwnershipLoss(
+                                ownershipState,
+                                heartbeatTaskRef,
+                                httpWaitLock,
+                                inCancellableHttpWait,
+                                downstreamCancellationRequested,
+                                executionThread,
+                                "AUTHORITATIVE_OWNERSHIP_LOSS"
+                        );
+                        return false;
+                    }
+                    leaseRef.set(renewedWorker);
+                    synchronized (gpuLeaseRef) {
+                        GpuResourceLeaseService.GpuLeaseHandle heldGpu = gpuLeaseRef.get();
+                        if (heldGpu != null && gpuLeaseService != null) {
+                            GpuResourceLeaseService.GpuLeaseHandle renewedGpu =
+                                    gpuLeaseService.renewLease(heldGpu, leaseDuration);
+                            if (!heldGpu.leaseToken().equals(renewedGpu.leaseToken())
+                                    || heldGpu.fencingGeneration() != renewedGpu.fencingGeneration()) {
+                                gpuOwnershipLost.set(true);
+                                escalateOwnershipLoss(
+                                        ownershipState,
+                                        heartbeatTaskRef,
+                                        httpWaitLock,
+                                        inCancellableHttpWait,
+                                        downstreamCancellationRequested,
+                                        executionThread,
+                                        "AUTHORITATIVE_GPU_OWNERSHIP_LOSS"
+                                );
+                                return false;
+                            }
+                            gpuLeaseRef.set(renewedGpu);
+                        }
+                    }
+                    confirmedDeadlineMonoNanos.set(callStartedNanos + leaseDuration.toNanos());
+                    ownershipState.set(HeartbeatOwnershipState.CONFIRMED);
+                    return true;
+                } catch (DurableInferenceQueueService.StaleWorkerLeaseException ex) {
+                    escalateOwnershipLoss(
+                            ownershipState,
+                            heartbeatTaskRef,
+                            httpWaitLock,
+                            inCancellableHttpWait,
+                            downstreamCancellationRequested,
+                            executionThread,
+                            "AUTHORITATIVE_OWNERSHIP_LOSS"
+                    );
+                    return false;
+                } catch (GpuResourceLeaseService.StaleGpuLeaseException ex) {
+                    gpuOwnershipLost.set(true);
+                    escalateOwnershipLoss(
+                            ownershipState,
+                            heartbeatTaskRef,
+                            httpWaitLock,
+                            inCancellableHttpWait,
+                            downstreamCancellationRequested,
+                            executionThread,
+                            "AUTHORITATIVE_GPU_OWNERSHIP_LOSS"
+                    );
+                    return false;
+                } catch (RuntimeException ex) {
+                    if (!isTransientDatabaseFailure(ex)) {
+                        escalateOwnershipLoss(
+                                ownershipState,
+                                heartbeatTaskRef,
+                                httpWaitLock,
+                                inCancellableHttpWait,
+                                downstreamCancellationRequested,
+                                executionThread,
+                                "LEASE_RENEWAL_FAILED"
+                        );
+                        return false;
+                    }
+                    ownershipState.compareAndSet(HeartbeatOwnershipState.CONFIRMED, HeartbeatOwnershipState.UNCERTAIN);
+                    TelemetryLog.warn(log, "WORKER_HEARTBEAT_UNCERTAIN", "degraded", "TRANSIENT_DB_OUTAGE");
+                    long afterNanos = confirmedDeadlineMonoNanos.get() - System.nanoTime();
+                    long sleepNanos = TimeUnit.MILLISECONDS.toNanos(retrySleepMillis);
+                    if (attempt + 1 < maxTries && (afterNanos - sleepNanos) > marginNanos) {
+                        try {
+                            Thread.sleep(retrySleepMillis);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return false;
+                        }
+                    } else {
+                        if (afterNanos <= marginNanos) {
+                            escalateOwnershipLoss(
+                                    ownershipState,
+                                    heartbeatTaskRef,
+                                    httpWaitLock,
+                                    inCancellableHttpWait,
+                                    downstreamCancellationRequested,
+                                    executionThread,
+                                    "LEASE_MARGIN_EXHAUSTED"
+                            );
+                        }
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
+    private void escalateOwnershipLoss(
+            AtomicReference<HeartbeatOwnershipState> ownershipState,
+            AtomicReference<ScheduledFuture<?>> heartbeatTaskRef,
+            Object httpWaitLock,
+            AtomicBoolean inCancellableHttpWait,
+            AtomicBoolean downstreamCancellationRequested,
+            Thread executionThread,
+            String reasonCode
+    ) {
+        ownershipState.set(HeartbeatOwnershipState.AUTHORITATIVELY_LOST);
+        ScheduledFuture<?> task = heartbeatTaskRef.get();
+        if (task != null) {
+            task.cancel(false);
+        }
+        TelemetryLog.warn(log, "WORKER_HEARTBEAT_STOPPED", "fenced", reasonCode);
+        synchronized (httpWaitLock) {
+            if (inCancellableHttpWait.get()) {
+                downstreamCancellationRequested.set(true);
+                executionThread.interrupt();
+            }
+        }
+    }
+
+    private void releaseUnusedGpuLease(GpuResourceLeaseService.GpuLeaseHandle gpuLease) {
+        if (gpuLease != null && gpuLeaseService != null) {
+            gpuLeaseService.releaseLeaseSafely(gpuLease);
         }
     }
 
     private void releaseGpuLeaseIfHeld(
             AtomicReference<GpuResourceLeaseService.GpuLeaseHandle> gpuLeaseRef,
             AtomicBoolean retainGpuLeaseOnTimeout,
+            AtomicBoolean gpuOwnershipLost,
             UUID runId
     ) {
         synchronized (gpuLeaseRef) {
             GpuResourceLeaseService.GpuLeaseHandle toRelease = gpuLeaseRef.getAndSet(null);
-            if (toRelease == null || gpuLeaseService == null) {
+            if (toRelease == null || gpuLeaseService == null || gpuOwnershipLost.get()) {
                 return;
             }
             if (retainGpuLeaseOnTimeout.get()) {
@@ -1645,6 +2246,24 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
             auditService.recordIndependent(auth, reject.get().auditAction(), "session:" + sessionId, DomainEnums.AuditOutcome.DENY);
             throw reject.get().exception();
         }
+    }
+
+    private static boolean isTransientDatabaseFailure(Throwable ex) {
+        Throwable cur = ex;
+        while (cur != null) {
+            if (cur instanceof DurableInferenceQueueService.StaleWorkerLeaseException
+                    || cur instanceof GpuResourceLeaseService.StaleGpuLeaseException) {
+                return false;
+            }
+            if (cur instanceof DataAccessException
+                    || cur instanceof TransactionException
+                    || cur instanceof PersistenceException
+                    || cur instanceof SQLException) {
+                return true;
+            }
+            cur = cur.getCause() == cur ? null : cur.getCause();
+        }
+        return false;
     }
 
     private static boolean isActiveRunConstraintViolation(DataIntegrityViolationException ex) {
