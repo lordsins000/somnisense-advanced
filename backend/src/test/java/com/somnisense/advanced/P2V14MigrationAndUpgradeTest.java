@@ -254,6 +254,15 @@ class P2V14MigrationAndUpgradeTest {
                             + "WHERE run_id = '" + RUN_V13_QUEUED + "'"));
             app.rollback();
 
+            bindWorker(app, TENANT_A, token1, 1L);
+            String oversizedErrorCode = "E".repeat(129);
+            assertSqlState("42501", () -> execute(app,
+                    "UPDATE public.prediction_runs SET job_status = 'QUEUED', worker_id = NULL, worker_lease_token = NULL, "
+                            + "claimed_at = NULL, lease_expires_at = NULL, heartbeat_at = NULL, "
+                            + "next_attempt_at = clock_timestamp() + interval '5 seconds', error_code = '" + oversizedErrorCode + "' "
+                            + "WHERE run_id = '" + RUN_V13_QUEUED + "'"));
+            app.rollback();
+
             // 4. Valid retry requeue atomically clears all 5 ownership fields & sets future next_attempt_at
             bindWorker(app, TENANT_A, token1, 1L);
             execute(app, "UPDATE public.prediction_runs SET job_status = 'QUEUED', worker_id = NULL, worker_lease_token = NULL, "

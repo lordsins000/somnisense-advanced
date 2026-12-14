@@ -678,6 +678,8 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                     if (gpuLease != null && gpuLeaseService != null) {
                         gpuLeaseService.releaseLeaseSafely(gpuLease);
                     }
+                    durableQueueService.findNextDelayedRetryWait(tenantId)
+                            .ifPresent(wait -> scheduleDelayedRetryWakeup(tenantId, wait));
                     break;
                 }
 
@@ -741,19 +743,24 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
         synchronized (slot) {
             if (slot.future != null && !slot.future.isDone()) {
                 long slackNanos = TimeUnit.MILLISECONDS.toNanos(50L);
-                if (slot.targetMonoNanos <= desiredMonoNanos + slackNanos) {
+                if ((slot.targetMonoNanos - desiredMonoNanos) <= slackNanos) {
                     return;
                 }
                 slot.future.cancel(false);
             }
             try {
+                final AtomicReference<ScheduledFuture<?>> scheduledFutureRef = new AtomicReference<>();
                 slot.targetMonoNanos = desiredMonoNanos;
-                slot.future = heartbeatScheduler.schedule(() -> {
+                ScheduledFuture<?> scheduled = heartbeatScheduler.schedule(() -> {
+                    final boolean activeWakeup;
                     synchronized (slot) {
-                        slot.future = null;
-                        slot.targetMonoNanos = 0L;
+                        activeWakeup = slot.future == scheduledFutureRef.get();
+                        if (activeWakeup) {
+                            slot.future = null;
+                            slot.targetMonoNanos = 0L;
+                        }
                     }
-                    if (heartbeatScheduler.isShutdown()) {
+                    if (!activeWakeup || heartbeatScheduler.isShutdown()) {
                         return;
                     }
                     try {
@@ -763,6 +770,8 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                         scheduleBoundedBusyReschedule(tenantId, 0);
                     }
                 }, cappedDelayMillis, TimeUnit.MILLISECONDS);
+                slot.future = scheduled;
+                scheduledFutureRef.set(scheduled);
             } catch (RejectedExecutionException ex) {
                 slot.future = null;
                 slot.targetMonoNanos = 0L;

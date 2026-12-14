@@ -55,10 +55,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -159,7 +161,10 @@ class P2V14DurableRetrySchedulingIntegrationTest {
     }
 
     private Seeded seedRun(int maxAttempts) {
-        UUID tenantId = UUID.randomUUID();
+        return seedRunInTenant(UUID.randomUUID(), true, maxAttempts, 0L);
+    }
+
+    private Seeded seedRunInTenant(UUID tenantId, boolean createTenant, int maxAttempts, long delayMillis) {
         UUID patientId = UUID.randomUUID();
         UUID sessionId = UUID.randomUUID();
         UUID runId = UUID.randomUUID();
@@ -169,10 +174,12 @@ class P2V14DurableRetrySchedulingIntegrationTest {
                 DbExecutionContext.authenticatedUser(tenantId, ADMIN_USER_ID, "v14_admin",
                         Set.of("ROLE_system_admin"), "somnisense-local-dev", "v14_admin"),
                 () -> tx.execute(s -> {
-                    jdbcTemplate.update(
-                            "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE')",
-                            tenantId, "v14-" + tenantId.toString().substring(0, 8), "V14 Tenant"
-                    );
+                    if (createTenant) {
+                        jdbcTemplate.update(
+                                "INSERT INTO public.tenants (tenant_id, tenant_slug, display_name, tenant_status) VALUES (?, ?, ?, 'ACTIVE')",
+                                tenantId, "v14-" + tenantId.toString().substring(0, 8), "V14 Tenant"
+                        );
+                    }
                     jdbcTemplate.update(
                             "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'MESA', ?)",
                             patientId, pseudo, tenantId
@@ -192,11 +199,19 @@ class P2V14DurableRetrySchedulingIntegrationTest {
                             "SELECT model_version_id, model_tag, bundle_sha256, COALESCE(calibrator_sha256, '') FROM public.model_versions LIMIT 1",
                             (rs, idx) -> new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4)}
                     );
-                    jdbcTemplate.update(
-                            "INSERT INTO public.prediction_runs (run_id, session_id, model_version_id, job_status, calibration_status, sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules, hysteresis_config, max_attempts) "
-                                    + "VALUES (?, ?, ?, 'QUEUED', 'UNCALIBRATED_RAW', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, ?)",
-                            runId, sessionId, mv[0], maxAttempts
-                    );
+                    if (delayMillis > 0L) {
+                        jdbcTemplate.update(
+                                "INSERT INTO public.prediction_runs (run_id, session_id, model_version_id, job_status, calibration_status, sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules, hysteresis_config, max_attempts, next_attempt_at) "
+                                        + "VALUES (?, ?, ?, 'QUEUED', 'UNCALIBRATED_RAW', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, ?, clock_timestamp() + (? * interval '1 millisecond'))",
+                                runId, sessionId, mv[0], maxAttempts, delayMillis
+                        );
+                    } else {
+                        jdbcTemplate.update(
+                                "INSERT INTO public.prediction_runs (run_id, session_id, model_version_id, job_status, calibration_status, sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules, hysteresis_config, max_attempts) "
+                                        + "VALUES (?, ?, ?, 'QUEUED', 'UNCALIBRATED_RAW', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, ?)",
+                                runId, sessionId, mv[0], maxAttempts
+                        );
+                    }
                     return new String[]{String.valueOf(mv[1]), String.valueOf(mv[2]), String.valueOf(mv[3])};
                 })
         );
@@ -291,6 +306,11 @@ class P2V14DurableRetrySchedulingIntegrationTest {
                 .isInstanceOf(DurableInferenceQueueService.StaleWorkerLeaseException.class);
         assertThatThrownBy(() -> deterministicQueue.handleRunExecutionFailure(
                 lease1, new FastApiInferenceClient.InferenceConnectException("refused"), InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT))
+                .isInstanceOf(DurableInferenceQueueService.StaleWorkerLeaseException.class);
+        assertThatThrownBy(() -> deterministicQueue.publishVerifiedResultAndComplete(
+                lease1, lease1.stagingOutputNpzKey(), lease1.canonicalOutputNpzKey(), "f".repeat(64),
+                DomainEnums.JobStatus.COMPLETED, "c".repeat(64), "{}", "[]",
+                0.0f, 1.0f, 1.0f, 0.5f, 0.5f, 0.6f, 1.0f, List.of()))
                 .isInstanceOf(DurableInferenceQueueService.StaleWorkerLeaseException.class);
 
         // 3. Recovery does NOT treat delayed QUEUED retry as expired active lease
@@ -531,6 +551,123 @@ class P2V14DurableRetrySchedulingIntegrationTest {
             }
             if (restartedOrchestrator != null) {
                 restartedOrchestrator.shutdownHeartbeatScheduler();
+            }
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void earlierDelayedRetryPreemptsLongerWakeupWithoutHotLoop() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        Seeded longRunA = seedRunInTenant(tenantId, true, 3, 15_000L);
+        DurableInferenceQueueService queueSpy = Mockito.spy(
+                isolatedQueueWithPolicy(new InferenceRetryPolicy(Clock.systemUTC(), bound -> 0L))
+        );
+        AtomicInteger calls = new AtomicInteger(0);
+        AtomicReference<String> calledRunId = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/v1/infer", ex -> {
+            calls.incrementAndGet();
+            try {
+                JsonNode reqJson = objectMapper.readTree(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                String reqRunId = reqJson.get("run_id").asString();
+                calledRunId.set(reqRunId);
+                String reqSessionId = reqJson.get("session_id").asString();
+                String outputUri = reqJson.get("output_npz_uri").asString();
+                byte[] npz = "v14-preempt-wakeup-npz".getBytes(StandardCharsets.UTF_8);
+                String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(npz));
+                var staged = blobStorage.stageValidatedStream(new ByteArrayInputStream(npz), 4096, p -> 4000);
+                blobStorage.commitStagedBlob(staged, outputUri);
+                String calSha = longRunA.modelInfo()[2].isBlank() ? "c".repeat(64) : longRunA.modelInfo()[2];
+                String ok = """
+                        {
+                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_VFOUR_PREEMPT","cohort_origin":"MESA",
+                          "model_tag":"%s","bundle_id":"%s","bundle_sha256":"%s","calibrator_sha256":"%s",
+                          "aggregation_policy":"paired_4fold","folds_executed":[0],"operating_regime":"MAXF1",
+                          "hysteresis_used":{"smooth_s":1,"t_enter":0.5,"t_exit":0.3,"merge_gap_s":5,"min_dur_s":10.0},
+                          "calibration_mode":"UNCALIBRATED_RAW","qc_rule_profile":"R6_Composite_Hardened6B",
+                          "apply_quality_safety_rules":true,"sync_contract_used":"CONTRACT_A_RETROSPECTIVE",
+                          "output_npz_uri":"%s","output_npz_sha256":"%s","n_seconds_total":120,"n_seconds_abstained":0,
+                          "abstained_full":false,"abstain_pct":0.0,"valid_phys_pct":100.0,"valid_audio_pct":100.0,
+                          "effective_audio_pct":100.0,"rule_masked_pct":0.0,"mean_gate_phys":0.5,"mean_gate_audio":0.5,
+                          "max_gate_audio_observed":0.6,"event_rate_per_valid_hour":0.0,"hard_quality_masked_reasons":[],
+                          "predicted_events":[],"research_disclaimer":"NON_CLINICAL_RESEARCH_PROTOTYPE_ONLY"
+                        }
+                        """.formatted(
+                        reqRunId, reqSessionId, longRunA.modelInfo()[0], longRunA.modelInfo()[0],
+                        longRunA.modelInfo()[1], calSha, outputUri, sha);
+                byte[] out = ok.getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().set("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, out.length);
+                try (var os = ex.getResponseBody()) {
+                    os.write(out);
+                }
+            } catch (Exception e) {
+                ex.sendResponseHeaders(500, 0);
+                ex.getResponseBody().close();
+            }
+        });
+        server.start();
+
+        InferenceOrchestrationService orchestrator = null;
+        try {
+            int port = server.getAddress().getPort();
+            AppProperties props = new AppProperties(
+                    appProperties.storage(),
+                    appProperties.security(),
+                    new AppProperties.AsyncProperties(1, 1, 4, 300),
+                    new AppProperties.InferenceProperties(true, "http://127.0.0.1:" + port, "v14-internal-token-0123456789", 5, 240)
+            );
+            FastApiInferenceClient client = new FastApiInferenceClient(
+                    RestClient.builder().baseUrl("http://127.0.0.1:" + port).build(), props, objectMapper
+            );
+            orchestrator = new InferenceOrchestrationService(
+                    sessionRepository, streamAssetRepository, qcRepository, modelVersionRepository,
+                    runRepository, eventRepository, blobStorage, streamValidator, client, auditService,
+                    props, objectMapper, inferenceExecutor, txManager, tenantRepositoryProvider, sessionTenantMapRepositoryProvider
+            );
+            orchestrator.setDurableQueueService(queueSpy);
+            orchestrator.setGpuLeaseService(gpuLeaseService);
+
+            // 1. Drain with only 15s-delayed Run A -> schedules ~15s wakeup timer, zero HTTP calls
+            orchestrator.drainTenantQueue(tenantId);
+            assertThat(calls.get()).isZero();
+
+            // 2. Seed strictly earlier 450ms-delayed Run B in the same tenant -> drain preempts 15s timer
+            Seeded shortRunB = seedRunInTenant(tenantId, false, 3, 450L);
+            long startedMs = System.currentTimeMillis();
+            orchestrator.drainTenantQueue(tenantId);
+
+            long deadline = startedMs + 4_000L;
+            Map<String, Object> doneRowB = Map.of();
+            while (System.currentTimeMillis() < deadline) {
+                doneRowB = readRow(tenantId, shortRunB.runId());
+                if ("COMPLETED".equals(doneRowB.get("job_status"))) {
+                    break;
+                }
+                Thread.sleep(30L);
+            }
+            long elapsedMs = System.currentTimeMillis() - startedMs;
+
+            assertThat(doneRowB.get("job_status")).isEqualTo("COMPLETED");
+            assertThat(elapsedMs).isLessThan(4_000L);
+            assertThat(doneRowB.get("attempt_count")).isEqualTo(1);
+            assertThat(doneRowB.get("next_attempt_at")).isNull();
+            assertThat(calls.get()).isEqualTo(1);
+            assertThat(calledRunId.get()).isEqualTo(shortRunB.runId().toString());
+
+            // Longer-delayed Run A remains untouched in QUEUED
+            Map<String, Object> rowA = readRow(tenantId, longRunA.runId());
+            assertThat(rowA.get("job_status")).isEqualTo("QUEUED");
+            assertThat(rowA.get("attempt_count")).isEqualTo(0);
+            assertThat(rowA.get("next_attempt_at")).isNotNull();
+
+            // Quantitative hot-loop check: single-shot wakeup checks DB only on drain + wakeup, not busy-polling
+            Mockito.verify(queueSpy, Mockito.atMost(6)).hasClaimableQueuedRuns(tenantId);
+            Mockito.verify(queueSpy, Mockito.atMost(6)).findNextDelayedRetryWait(tenantId);
+        } finally {
+            if (orchestrator != null) {
+                orchestrator.shutdownHeartbeatScheduler();
             }
             server.stop(0);
         }
