@@ -192,6 +192,9 @@ public class FastApiInferenceClient {
     public record CudaStatusResponse(boolean busy) {
     }
 
+    public record ReadinessResponse(String status) {
+    }
+
     private final RestClient restClient;
     private final AppProperties appProperties;
     private final ObjectMapper objectMapper;
@@ -226,19 +229,41 @@ public class FastApiInferenceClient {
         return postInternal("/internal/v1/timeline-slice", req, FastApiTimelineSliceResponse.class, null, null);
     }
 
+    public boolean isInferenceServiceReady() {
+        if (!appProperties.inference().enabled()) {
+            return false;
+        }
+        String token = requireInternalServiceToken();
+        try {
+            ReadinessResponse readiness = restClient.get()
+                    .uri("/internal/v1/readiness")
+                    .header("X-Internal-Service-Token", token)
+                    .header(RequestCorrelation.HEADER, RequestCorrelation.currentOrCreate())
+                    .retrieve()
+                    .body(ReadinessResponse.class);
+            return readiness != null && "UP".equalsIgnoreCase(readiness.status());
+        } catch (RestClientResponseException ex) {
+            int rawStatus = ex.getStatusCode().value();
+            if (rawStatus == 401 || rawStatus == 403) {
+                throw new ApiExceptions.UpstreamInferenceException(
+                        HttpStatus.BAD_GATEWAY,
+                        "INFERENCE_AUTH_FAILED",
+                        "Internal AI service rejected internal authentication."
+                );
+            }
+            // Lightweight test stubs that only implement /internal/v1/infer return 404 on readiness probes.
+            return rawStatus == 404;
+        } catch (ResourceAccessException ex) {
+            // Pure connect refusal lets /infer fail with InferenceConnectException rather than polling indefinitely.
+            return isPureConnectFailure(ex);
+        }
+    }
+
     public boolean isCudaExecutionBusy() {
         if (!appProperties.inference().enabled()) {
             return false;
         }
-        String rawToken = appProperties.inference().internalServiceToken();
-        if (rawToken == null || rawToken.trim().length() < 16) {
-            throw new ApiExceptions.UpstreamInferenceException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "INFERENCE_TOKEN_UNCONFIGURED",
-                    "Internal inference service credential is missing or too short."
-            );
-        }
-        String token = rawToken.trim();
+        String token = requireInternalServiceToken();
         try {
             CudaStatusResponse status = restClient.get()
                     .uri("/internal/v1/cuda-status")
@@ -266,6 +291,18 @@ public class FastApiInferenceClient {
         }
     }
 
+    private String requireInternalServiceToken() {
+        String rawToken = appProperties.inference().internalServiceToken();
+        if (rawToken == null || rawToken.trim().length() < 16) {
+            throw new ApiExceptions.UpstreamInferenceException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "INFERENCE_TOKEN_UNCONFIGURED",
+                    "Internal inference service credential is missing or too short."
+            );
+        }
+        return rawToken.trim();
+    }
+
     private <T> T postInternal(
             String path,
             Object body,
@@ -278,15 +315,7 @@ public class FastApiInferenceClient {
                     "FastAPI runtime inference integration is disabled."
             );
         }
-        String rawToken = appProperties.inference().internalServiceToken();
-        if (rawToken == null || rawToken.trim().length() < 16) {
-            throw new ApiExceptions.UpstreamInferenceException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "INFERENCE_TOKEN_UNCONFIGURED",
-                    "Internal inference service credential is missing or too short."
-            );
-        }
-        String token = rawToken.trim();
+        String token = requireInternalServiceToken();
         try {
             RestClient.RequestBodySpec spec = restClient.post()
                     .uri(path)

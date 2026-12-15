@@ -18,6 +18,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -246,7 +247,7 @@ public class GpuResourceLeaseService {
         try {
             releaseLease(handle);
             return true;
-        } catch (StaleGpuLeaseException | DataAccessException ex) {
+        } catch (StaleGpuLeaseException | DataAccessException | TransactionException ex) {
             TelemetryLog.warn(log, "GPU_LEASE_RELEASE_SKIPPED", "fenced", "LEASE_EXPIRED_OR_FENCED");
             return false;
         }

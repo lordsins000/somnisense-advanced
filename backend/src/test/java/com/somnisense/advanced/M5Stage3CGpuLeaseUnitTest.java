@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.somnisense.advanced.config.AppProperties;
 import com.somnisense.advanced.service.DurableInferenceQueueService;
 import com.somnisense.advanced.service.FastApiInferenceClient;
+import com.somnisense.advanced.service.InferenceRetryPolicy;
 import com.somnisense.advanced.service.GpuResourceLeaseService;
 import com.somnisense.advanced.web.ApiExceptions;
 import com.sun.net.httpserver.HttpServer;
@@ -36,22 +37,26 @@ class M5Stage3CGpuLeaseUnitTest {
 
     @Test
     void transientAndFencingClassificationDistinguishesGpuBusyFromStaleOwner() {
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "GPU_LEASE_BUSY", "busy")))
-                .isTrue();
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "CUDA_INFERENCE_BUSY", "busy")))
-                .isTrue();
+        InferenceRetryPolicy policy = new InferenceRetryPolicy(java.time.Clock.systemUTC(), bound -> 0L);
+        assertThat(policy.classify(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "GPU_LEASE_BUSY", "busy"),
+                InferenceRetryPolicy.ExecutionPhase.BEFORE_DISPATCH))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.TRANSIENT);
+        assertThat(policy.classify(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.SERVICE_UNAVAILABLE, "CUDA_INFERENCE_BUSY", "busy"),
+                InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.TRANSIENT);
 
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new GpuResourceLeaseService.StaleGpuLeaseException("stale")))
-                .isFalse();
+        assertThat(policy.classify(new GpuResourceLeaseService.StaleGpuLeaseException("stale"),
+                InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.PERMANENT);
         assertThat(DurableInferenceQueueService.classifyErrorCode(
                 new GpuResourceLeaseService.StaleGpuLeaseException("stale")))
                 .isEqualTo("GPU_LEASE_FENCED");
-        assertThat(DurableInferenceQueueService.isTransientFailure(
-                new ApiExceptions.UpstreamInferenceException(HttpStatus.CONFLICT, "STALE_GPU_LEASE_GENERATION", "stale")))
-                .isFalse();
+        assertThat(policy.classify(
+                new ApiExceptions.UpstreamInferenceException(HttpStatus.CONFLICT, "STALE_GPU_LEASE_GENERATION", "stale"),
+                InferenceRetryPolicy.ExecutionPhase.RESPONSE_RECEIVED))
+                .isEqualTo(InferenceRetryPolicy.FailureClass.PERMANENT);
     }
 
     @Test
@@ -179,7 +184,9 @@ class M5Stage3CGpuLeaseUnitTest {
         );
         assertThatThrownBy(() -> closedClient.inferWithGpuLease(dummyReq, UUID.randomUUID(), 1L))
                 .isInstanceOf(FastApiInferenceClient.InferenceConnectException.class)
-                .satisfies(ex -> assertThat(DurableInferenceQueueService.isTransientFailure(ex)).isTrue());
+                .satisfies(ex -> assertThat(new InferenceRetryPolicy().classify(
+                        ex, InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT))
+                        .isEqualTo(InferenceRetryPolicy.FailureClass.TRANSIENT));
         assertThat(closedClient.isCudaExecutionBusy()).isFalse();
 
         // 2. Real HTTP read timeout -> InferenceReadTimeoutException (NON-retryable) + /cuda-status parsing
@@ -246,7 +253,9 @@ class M5Stage3CGpuLeaseUnitTest {
                         var u = (ApiExceptions.UpstreamInferenceException) ex;
                         assertThat(u.getStatus()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
                         assertThat(u.getErrorCode()).isEqualTo("INFERENCE_SERVICE_UNREACHABLE_OR_TIMEOUT");
-                        assertThat(DurableInferenceQueueService.isTransientFailure(ex)).isFalse();
+                        assertThat(new InferenceRetryPolicy().classify(
+                                ex, InferenceRetryPolicy.ExecutionPhase.REQUEST_SENT))
+                                .isEqualTo(InferenceRetryPolicy.FailureClass.AMBIGUOUS);
                     });
         } finally {
             slowServer.stop(0);

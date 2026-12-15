@@ -295,7 +295,13 @@ jobs:
             $doc.Save((Join-Path $dest $r.Name))
           }
           $count = ($reports | Measure-Object).Count
+          $problems = 0
+          foreach ($outReport in (Get-ChildItem -LiteralPath $dest -Filter 'TEST-*.xml')) {
+            [xml]$x = Get-Content -LiteralPath $outReport.FullName -Raw -Encoding utf8
+            $problems += [int]$x.testsuite.failures + [int]$x.testsuite.errors + [int]$x.testsuite.skipped
+          }
           "P2QE_WIN_XML_COUNT=$count" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "P2QE_WIN_PROBLEMS=$problems" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Upload sanitized Windows evidence
         if: always()
@@ -309,7 +315,9 @@ jobs:
       - name: Require Windows tests to pass
         if: always()
         shell: pwsh
+        env:
+          WIN_TEST_OUTCOME: ${{ steps.win_tests.outcome }}
         run: |
-          if ('${{ steps.win_tests.outcome }}' -ne 'success' -or [int]$env:P2QE_WIN_XML_COUNT -ne 11) {
-            throw "Windows P2-QE verification failed: outcome=${{ steps.win_tests.outcome }} reports=$env:P2QE_WIN_XML_COUNT"
+          if ($env:WIN_TEST_OUTCOME -ne 'success' -or [int]$env:P2QE_WIN_XML_COUNT -ne 11 -or [int]$env:P2QE_WIN_PROBLEMS -ne 0) {
+            throw "Windows P2-QE verification failed: outcome=$env:WIN_TEST_OUTCOME reports=$env:P2QE_WIN_XML_COUNT problems=$env:P2QE_WIN_PROBLEMS"
           }

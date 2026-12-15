@@ -428,7 +428,18 @@ class M5Stage3CGpuLeaseIntegrationTest {
             assertThat(afterLease.fencingGeneration()).isEqualTo(seenGens.get(1));
 
             assertThat(finalStatus).isEqualTo("COMPLETED");
-            assertThat(blobStorage.exists("sessions/" + sessionId + "/runs/" + runId + ".npz")).isTrue();
+            String committedOutputUri = DbContextHolder.runWithContext(
+                    DbExecutionContext.authenticatedUser(isolatedTenant, ADMIN_USER_ID, "m5_3c_admin",
+                            Set.of("ROLE_system_admin"), "somnisense-local-dev", "m5_3c_admin"),
+                    () -> tx.execute(s -> jdbcTemplate.queryForObject(
+                            "SELECT output_npz_uri FROM public.prediction_runs WHERE run_id = ?", String.class, runId))
+            );
+            assertThat(committedOutputUri)
+                    .isNotNull()
+                    .startsWith("sessions/" + sessionId + "/runs/" + runId + "/published/")
+                    .endsWith(".npz");
+            assertThat(blobStorage.exists(committedOutputUri)).isTrue();
+            assertThat(blobStorage.exists("sessions/" + sessionId + "/runs/" + runId + ".npz")).isFalse();
         } finally {
             server.stop(0);
         }
