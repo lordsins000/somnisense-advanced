@@ -30,7 +30,6 @@ import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -41,6 +40,7 @@ import org.springframework.web.client.ResourceAccessException;
 public class DurableInferenceQueueService {
 
     private static final Logger log = LoggerFactory.getLogger(DurableInferenceQueueService.class);
+    private volatile InferenceRetryPolicy retryPolicy = new InferenceRetryPolicy();
 
     private static final List<DomainEnums.JobStatus> ACTIVE_EXECUTION_STAGES = List.of(
             DomainEnums.JobStatus.LOADING_CHECKPOINTS,
@@ -69,7 +69,9 @@ public class DurableInferenceQueueService {
         }
 
         public String canonicalOutputNpzKey() {
-            return "sessions/" + sessionId + "/runs/" + runId + ".npz";
+            return "sessions/" + sessionId
+                    + "/runs/" + runId
+                    + "/published/" + attemptCount + "_" + fencingGeneration + "_" + workerLeaseToken + ".npz";
         }
     }
 
@@ -157,6 +159,10 @@ public class DurableInferenceQueueService {
         this.operationalMetrics = operationalMetrics;
     }
 
+    public void setRetryPolicy(InferenceRetryPolicy retryPolicy) {
+        this.retryPolicy = retryPolicy != null ? retryPolicy : new InferenceRetryPolicy();
+    }
+
     public List<UUID> discoverActiveTenants() {
         return DbContextHolder.runWithContext(DbExecutionContext.systemRecovery(null), () ->
                 readTx.execute(status -> {
@@ -174,7 +180,9 @@ public class DurableInferenceQueueService {
         }
         Object[] snapshot = DbContextHolder.runWithContext(DbExecutionContext.systemWorker(tenantId), () ->
                 readTx.execute(status -> (Object[]) entityManager.createNativeQuery(
-                                "SELECT count(*) FILTER (WHERE pr.attempt_count < pr.max_attempts AND (pr.worker_lease_token IS NULL "
+                                "SELECT count(*) FILTER (WHERE pr.attempt_count < pr.max_attempts "
+                                        + "AND (pr.next_attempt_at IS NULL OR pr.next_attempt_at <= pg_catalog.clock_timestamp()) "
+                                        + "AND (pr.worker_lease_token IS NULL "
                                         + "OR (pr.lease_expires_at IS NOT NULL AND pr.lease_expires_at < pg_catalog.clock_timestamp()))), "
                                         + "count(*), coalesce(extract(epoch from (pg_catalog.clock_timestamp() - min(pr.created_at))), 0) "
                                         + "FROM public.prediction_runs pr "
@@ -185,6 +193,30 @@ public class DurableInferenceQueueService {
         long ageMillis = Math.max(0L, (long) (((Number) snapshot[2]).doubleValue() * 1000.0));
         if (operationalMetrics != null) operationalMetrics.tenantQueueSnapshot(tenantId, depth, ageMillis);
         return claimable > 0L;
+    }
+
+    public Optional<Duration> findNextDelayedRetryWait(UUID tenantId) {
+        if (tenantId == null) {
+            return Optional.empty();
+        }
+        Number remainingSeconds = DbContextHolder.runWithContext(DbExecutionContext.systemWorker(tenantId), () ->
+                readTx.execute(status -> (Number) entityManager.createNativeQuery(
+                                "SELECT extract(epoch FROM (min(pr.next_attempt_at) - pg_catalog.clock_timestamp())) "
+                                        + "FROM public.prediction_runs pr "
+                                        + "WHERE pr.job_status = 'QUEUED' "
+                                        + "  AND pr.attempt_count < pr.max_attempts "
+                                        + "  AND pr.worker_lease_token IS NULL "
+                                        + "  AND pr.next_attempt_at IS NOT NULL")
+                        .getSingleResult()));
+        if (remainingSeconds == null) {
+            return Optional.empty();
+        }
+        double secs = remainingSeconds.doubleValue();
+        if (secs <= 0.0d) {
+            return Optional.of(Duration.ZERO);
+        }
+        long millis = Math.max(1L, (long) Math.ceil(secs * 1000.0d));
+        return Optional.of(Duration.ofMillis(millis));
     }
 
     public Optional<ClaimedRunLease> claimNextQueuedRun(UUID tenantId, String workerId, Duration leaseDuration) {
@@ -200,9 +232,10 @@ public class DurableInferenceQueueService {
                                             + "FROM public.prediction_runs pr "
                                             + "WHERE pr.job_status = 'QUEUED' "
                                             + "  AND pr.attempt_count < pr.max_attempts "
+                                            + "  AND (pr.next_attempt_at IS NULL OR pr.next_attempt_at <= pg_catalog.clock_timestamp()) "
                                             + "  AND (pr.worker_lease_token IS NULL "
                                             + "       OR (pr.lease_expires_at IS NOT NULL AND pr.lease_expires_at < pg_catalog.clock_timestamp())) "
-                                            + "ORDER BY pr.created_at ASC, pr.run_id ASC "
+                                            + "ORDER BY COALESCE(pr.next_attempt_at, pr.created_at) ASC, pr.created_at ASC, pr.run_id ASC "
                                             + "FOR UPDATE OF pr SKIP LOCKED "
                                             + "LIMIT 1")
                             .getResultList();
@@ -230,6 +263,7 @@ public class DurableInferenceQueueService {
                                             + "    claimed_at = pg_catalog.clock_timestamp(), "
                                             + "    lease_expires_at = pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => :leaseSeconds), "
                                             + "    heartbeat_at = pg_catalog.clock_timestamp(), "
+                                            + "    next_attempt_at = NULL, "
                                             + "    attempt_count = :nextAttempt, "
                                             + "    fencing_generation = :nextGen "
                                             + "WHERE run_id = :runId AND job_status = 'QUEUED' "
@@ -414,6 +448,11 @@ public class DurableInferenceQueueService {
                 && terminalStatus != DomainEnums.JobStatus.ABSTAINED_FULL) {
             throw new IllegalArgumentException("terminalStatus must be COMPLETED or ABSTAINED_FULL.");
         }
+        if (stagingOutputNpzKey == null || !stagingOutputNpzKey.equals(lease.stagingOutputNpzKey())
+                || canonicalOutputNpzKey == null || !canonicalOutputNpzKey.equals(lease.canonicalOutputNpzKey())
+                || canonicalOutputNpzKey.equals(stagingOutputNpzKey)) {
+            throw new IllegalArgumentException("Artifact keys must match immutable attempt-specific lease staging and canonical keys.");
+        }
 
         DbContextHolder.runWithContextVoid(DbExecutionContext.systemWorker(lease.tenantId()), () ->
                 writeTx.executeWithoutResult(status -> {
@@ -453,6 +492,10 @@ public class DurableInferenceQueueService {
                         blobStorage.deleteCommittedBlob(stagingOutputNpzKey);
                         auditService.record(null, "RUN_ABORTED_INELIGIBLE_SESSION", "run:" + lease.runId(), DomainEnums.AuditOutcome.DENY);
                         return;
+                    }
+                    if (run.getOutputNpzKey() != null || blobStorage.exists(canonicalOutputNpzKey)) {
+                        throw new ApiExceptions.StorageFailureException(
+                                "Immutable canonical output artifact already exists for this run or attempt.");
                     }
 
                     blobStorage.promoteVerifiedBlob(stagingOutputNpzKey, canonicalOutputNpzKey, expectedArtifactSha256Hex);
@@ -501,25 +544,59 @@ public class DurableInferenceQueueService {
     }
 
     public FailureDisposition handleRunExecutionFailure(ClaimedRunLease lease, Throwable failure) {
+        return handleRunExecutionFailure(
+                lease,
+                failure,
+                InferenceRetryPolicy.ExecutionPhase.OWNERSHIP_UNCERTAIN
+        );
+    }
+
+    public FailureDisposition handleRunExecutionFailure(
+            ClaimedRunLease lease,
+            Throwable failure,
+            InferenceRetryPolicy.ExecutionPhase executionPhase
+    ) {
         String errorCode = classifyErrorCode(failure);
-        boolean retryable = isTransientFailure(failure) && lease.attemptCount() < lease.maxAttempts();
+        String boundedErrorCode = (errorCode == null || errorCode.isBlank())
+                ? "ASYNC_INFERENCE_EXECUTION_ERROR"
+                : (errorCode.length() > 128 ? errorCode.substring(0, 128) : errorCode);
+        InferenceRetryPolicy.Decision retryDecision = retryPolicy.evaluate(
+                failure,
+                executionPhase,
+                lease.attemptCount(),
+                lease.maxAttempts()
+        );
+        boolean retryable = retryDecision.retryEligible();
 
         return DbContextHolder.runWithContext(DbExecutionContext.systemWorker(lease.tenantId()), () ->
                 writeTx.execute(status -> {
                     bindWorkerFencingGucs(lease.workerLeaseToken(), lease.fencingGeneration());
 
                     if (retryable) {
+                        double delaySeconds = Math.max(
+                                0.005d,
+                                Math.min(
+                                        (double) InferenceRetryPolicy.MAX_BACKOFF.toSeconds(),
+                                        retryDecision.delay().toNanos() / 1_000_000_000.0d
+                                )
+                        );
                         int updated = entityManager.createNativeQuery(
                                         "UPDATE public.prediction_runs "
                                                 + "SET job_status = 'QUEUED', "
-                                                + "    lease_expires_at = claimed_at, "
+                                                + "    worker_id = NULL, "
+                                                + "    worker_lease_token = NULL, "
+                                                + "    claimed_at = NULL, "
+                                                + "    lease_expires_at = NULL, "
+                                                + "    heartbeat_at = NULL, "
+                                                + "    next_attempt_at = pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => :delaySeconds), "
                                                 + "    error_code = :errorCode "
                                                 + "WHERE run_id = :runId "
                                                 + "  AND worker_lease_token = :leaseToken "
                                                 + "  AND fencing_generation = :fencingGen "
                                                 + "  AND (lease_expires_at IS NULL OR lease_expires_at >= pg_catalog.clock_timestamp()) "
                                                 + "  AND job_status NOT IN ('COMPLETED', 'ABSTAINED_FULL', 'FAILED')")
-                                .setParameter("errorCode", errorCode)
+                                .setParameter("delaySeconds", delaySeconds)
+                                .setParameter("errorCode", boundedErrorCode)
                                 .setParameter("runId", lease.runId())
                                 .setParameter("leaseToken", lease.workerLeaseToken())
                                 .setParameter("fencingGen", lease.fencingGeneration())
@@ -532,7 +609,7 @@ public class DurableInferenceQueueService {
                         auditService.record(
                                 null,
                                 "RUN_REQUEUED",
-                                "run:" + lease.runId() + ":attempt:" + lease.attemptCount() + ":code:" + errorCode,
+                                "run:" + lease.runId() + ":attempt:" + lease.attemptCount() + ":code:" + boundedErrorCode,
                                 DomainEnums.AuditOutcome.ERROR
                         );
                         return FailureDisposition.RETRY_QUEUED;
@@ -548,7 +625,7 @@ public class DurableInferenceQueueService {
                                             + "  AND fencing_generation = :fencingGen "
                                             + "  AND (lease_expires_at IS NULL OR lease_expires_at >= pg_catalog.clock_timestamp()) "
                                             + "  AND job_status NOT IN ('COMPLETED', 'ABSTAINED_FULL', 'FAILED')")
-                            .setParameter("errorCode", errorCode)
+                            .setParameter("errorCode", boundedErrorCode)
                             .setParameter("runId", lease.runId())
                             .setParameter("leaseToken", lease.workerLeaseToken())
                             .setParameter("fencingGen", lease.fencingGeneration())
@@ -562,7 +639,7 @@ public class DurableInferenceQueueService {
                     auditService.record(
                             null,
                             "RUN_FAILED",
-                            "run:" + lease.runId() + ":attempt:" + lease.attemptCount() + ":code:" + errorCode,
+                            "run:" + lease.runId() + ":attempt:" + lease.attemptCount() + ":code:" + boundedErrorCode,
                             DomainEnums.AuditOutcome.ERROR
                     );
                     return FailureDisposition.TERMINAL_FAILED;
@@ -654,42 +731,6 @@ public class DurableInferenceQueueService {
                     }
                     return new RecoverySummary(untouchedUnclaimedQueued, requeuedExpiredQueued, failedCount);
                 }));
-    }
-
-    public static boolean isTransientFailure(Throwable ex) {
-        if (ex == null) {
-            return false;
-        }
-        if (ex instanceof StaleWorkerLeaseException
-                || ex instanceof GpuResourceLeaseService.StaleGpuLeaseException
-                || ex instanceof FastApiInferenceClient.InferenceReadTimeoutException
-                || ex instanceof ApiExceptions.ChecksumMismatchException
-                || ex instanceof ApiExceptions.InvalidStreamException
-                || ex instanceof ApiExceptions.InvalidRequestException
-                || ex instanceof ApiExceptions.ResourceNotFoundException
-                || ex instanceof DataAccessException
-                || ex instanceof IllegalArgumentException) {
-            return false;
-        }
-        if (ex instanceof FastApiInferenceClient.InferenceConnectException) {
-            return true;
-        }
-        if (ex instanceof ApiExceptions.InferenceNotReadyException) {
-            return true;
-        }
-        if (ex instanceof ApiExceptions.UpstreamInferenceException upstream) {
-            String code = upstream.getErrorCode() != null ? upstream.getErrorCode().toUpperCase() : "";
-            if (code.contains("AUTH") || code.contains("MISMATCH") || code.contains("INVALID") || code.contains("STALE_GPU_LEASE")) {
-                return false;
-            }
-            return upstream.getStatus().is5xxServerError();
-        }
-        if (ex instanceof ResourceAccessException
-                || ex instanceof TimeoutException
-                || ex instanceof SocketTimeoutException) {
-            return true;
-        }
-        return ex.getCause() != null && ex.getCause() != ex && isTransientFailure(ex.getCause());
     }
 
     public static String classifyErrorCode(Throwable ex) {
