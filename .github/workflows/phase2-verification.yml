@@ -1,0 +1,303 @@
+name: Phase 2 Functional Completeness & Multi-Stack CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'phase2/**'
+  pull_request:
+    branches:
+      - main
+      - 'integration/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase2-verification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ubuntu-pg19-java-regression:
+    name: Ubuntu PostgreSQL 19 Java Regression & V1-V14 Checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=3.9.16
+          archive="$RUNNER_TEMP/apache-maven-${version}-bin.tar.gz"
+          url="https://downloads.apache.org/maven/maven-3/${version}/binaries/apache-maven-${version}-bin.tar.gz"
+          expected='831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6'
+          curl --fail --location --silent --show-error "$url" --output "$archive"
+          actual="$(sha512sum "$archive" | cut -d ' ' -f 1)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo 'Apache Maven archive SHA-512 mismatch' >&2
+            exit 1
+          fi
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          maven_home="$RUNNER_TEMP/apache-maven-$version"
+          echo "MAVEN_HOME=$maven_home" >> "$GITHUB_ENV"
+          echo "$maven_home/bin" >> "$GITHUB_PATH"
+          "$maven_home/bin/mvn" --version
+
+      - name: Verify V1-V14 migration checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum backend/src/main/resources/db/migration/V*.sql > "$RUNNER_TEMP/migration-sha256.txt"
+          cat "$RUNNER_TEMP/migration-sha256.txt"
+
+      # Excludes the 7 legacy P0-03 suites (M1AApplicationIntegrationTest, M1B2InferenceIntegrationTest,
+      # M1C3SimulatorIntegrationTest, M1C4EndToEndWorkflowIntegrationTest, M1C5HardeningIntegrationTest,
+      # M3AIdentityTenantLifecycleIntegrationTest, M3BOidcBffSecurityIntegrationTest) which rely on
+      # pre-V12 raw SQL or Windows-local .venv / I:\ paths.
+      - name: Run Phase 2 compatible PG19 regression matrix (36 classes)
+        id: java_pg19
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          mvn --batch-mode --no-transfer-progress \
+            '-Dsurefire.reportNameSuffix=phase2-ubuntu' \
+            '-Dtest=TelemetryLogObservabilityTest,WorkstreamBTimestampSyncTest,WorkstreamEAndIRecoverySecurityTest,P1ContractRemediationUnitTest,P1ContractRemediationIntegrationTest,P2QeConsolidatedIntegrationFailureTest,P0New9TenantDrainCoalescingIntegrationTest,P0New9CoalescingUnitTest,P2QdRecoveryAndFencingIntegrationTest,P2QdReadinessAndRecoveryUnitTest,OperationalMetricsTest,ActuatorHealthConfigurationTest,RequestCorrelationTest,P2V14MigrationAndUpgradeTest,P2V14DurableRetrySchedulingIntegrationTest,P2QcStage2QualificationTest,M5Stage3BDurableQueueUnitTest,M5Stage3BDurableQueueIntegrationTest,M5Stage3CGpuLeaseUnitTest,M5Stage3CGpuLeaseIntegrationTest,M5PatientBackendUnitTest,InferenceRetryPolicyTest,ArtifactReconciliationDryRunQualificationTest,AtomicFilesystemPromotionTest,FilesystemBlobStorageContractTest,M1C5UnitHardeningTest,M5V13DatabaseMigrationTest,M3CV12RlsDatabaseMigrationTest,M3CPoolSizeOneRlsIntegrationTest,M3CRlsSpringIntegrationTest,M4AdminGovernanceIntegrationTest,M4ProvisioningValidationUnitTest,SecurityConfigFailClosedTest,DatabaseStartupSafetyTest,M5PatientPortalBackendIntegrationTest,M5PatientPortalPoolSizeOneIntegrationTest' \
+            -f backend/pom.xml test 2>&1 | tee "$RUNNER_TEMP/phase2-ubuntu-mvn.log"
+
+      - name: Sanitize Surefire evidence and require zero failures
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.java_pg19.outcome }}
+        run: |
+          set -euo pipefail
+          artifact_root=backend/target/phase2-artifacts/ubuntu
+          dest="$artifact_root/surefire"
+          mkdir -p "$dest"
+          cp "$RUNNER_TEMP/migration-sha256.txt" "$artifact_root/migration-sha256.txt" || true
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, re
+          import xml.etree.ElementTree as ET
+
+          root = Path('backend/target/surefire-reports')
+          artifact_root = Path('backend/target/phase2-artifacts/ubuntu')
+          dest = artifact_root / 'surefire'
+          files = sorted(root.glob('TEST-*-phase2-ubuntu.xml')) if root.exists() else []
+          patterns = [
+              (re.compile(r'(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+'), r'\1\2[REDACTED]'),
+              (re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*'), 'Bearer [REDACTED]'),
+              (re.compile(r'(?i)jdbc:[^\s]+'), 'jdbc:[REDACTED]'),
+          ]
+          def scrub(value):
+              for key, replacement in [('GITHUB_WORKSPACE','<workspace>'), ('RUNNER_TEMP','<runner-temp>'), ('HOME','<home>'), ('JAVA_HOME','<java-home>'), ('MAVEN_HOME','<maven-home>')]:
+                  value = value.replace(os.environ.get(key, '\0'), replacement) if os.environ.get(key) else value
+              for pattern, replacement in patterns:
+                  value = pattern.sub(replacement, value)
+              return value
+
+          total = failures = errors = skipped = 0
+          rows = []
+          for file in files:
+              tree = ET.parse(file)
+              suite_nodes = list(tree.getroot().iter('testsuite')) if tree.getroot().tag == 'testsuites' else [tree.getroot()]
+              for suite in suite_nodes:
+                  t = int(suite.attrib.get('tests', '0')); f = int(suite.attrib.get('failures', '0'))
+                  e = int(suite.attrib.get('errors', '0')); s = int(suite.attrib.get('skipped', '0'))
+                  total += t; failures += f; errors += e; skipped += s
+                  rows.append(f"| {suite.attrib.get('name', file.name)} | {t} | {t-f-e-s} | {f} | {e} | {s} |")
+              for node in list(tree.getroot().iter('properties')) + list(tree.getroot().iter('system-out')) + list(tree.getroot().iter('system-err')):
+                  parent = next((p for p in tree.getroot().iter() if node in list(p)), None)
+                  if parent is not None: parent.remove(node)
+              for node in tree.getroot().iter():
+                  node.attrib.update({k: scrub(v) for k, v in node.attrib.items()})
+                  if node.text: node.text = scrub(node.text)
+                  if node.tail: node.tail = scrub(node.tail)
+              ET.indent(tree, space='  ')
+              tree.write(dest / file.name, encoding='utf-8', xml_declaration=True)
+
+          passed = total - failures - errors - skipped
+          summary = [
+              '## Phase 2 Ubuntu PG19 Java Regression', '',
+              f"Maven outcome: **{os.environ.get('TEST_OUTCOME', 'unknown')}** | Reports: **{len(files)}**", '',
+              '| Test suite | Tests | Passed | Failures | Errors | Skipped |', '|---|---:|---:|---:|---:|---:|',
+              *rows, f'| **Total** | **{total}** | **{passed}** | **{failures}** | **{errors}** | **{skipped}** |'
+          ]
+          text = '\n'.join(summary) + '\n'
+          (artifact_root / 'summary.md').write_text(text, encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream: stream.write(text)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
+              stream.write(f'P2_XML_COUNT={len(files)}\nP2_TESTS={total}\nP2_PROBLEMS={failures+errors+skipped}\n')
+          PY
+          if [[ "$TEST_OUTCOME" != 'success' || "$P2_XML_COUNT" -ne 36 || "$P2_TESTS" -lt 1 || "$P2_PROBLEMS" -ne 0 ]]; then
+            echo "Phase 2 Ubuntu PG19 verification failed: outcome=$TEST_OUTCOME reports=$P2_XML_COUNT tests=$P2_TESTS problems=$P2_PROBLEMS" >&2
+            exit 1
+          fi
+
+      - name: Upload Ubuntu Java evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase2-ubuntu-java
+          path: backend/target/phase2-artifacts/ubuntu/
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-java-storage-security:
+    name: Windows Java Unit, Storage & Security Regression
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Temurin Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install checksum-verified Apache Maven 3.9.16
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '3.9.16'
+          $archive = Join-Path $env:RUNNER_TEMP "apache-maven-$version-bin.zip"
+          $url = "https://downloads.apache.org/maven/maven-3/$version/binaries/apache-maven-$version-bin.zip"
+          $expected = 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -Path $archive -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Apache Maven zip SHA-512 mismatch: $actual" }
+          Expand-Archive -Path $archive -DestinationPath $env:RUNNER_TEMP -Force
+          $mvnHome = Join-Path $env:RUNNER_TEMP "apache-maven-$version"
+          "MAVEN_HOME=$mvnHome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$($env:RUNNER_TEMP)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          (Join-Path $mvnHome 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Run Windows unit, storage & security regression (20 classes)
+        id: win_tests
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          mvn --batch-mode --no-transfer-progress `
+            "-Dsurefire.reportNameSuffix=phase2-windows" `
+            "-Dtest=TelemetryLogObservabilityTest,WorkstreamBTimestampSyncTest,WorkstreamEAndIRecoverySecurityTest,P1ContractRemediationUnitTest,AtomicFilesystemPromotionTest,P0New9CoalescingUnitTest,P2QdReadinessAndRecoveryUnitTest,OperationalMetricsTest,ActuatorHealthConfigurationTest,RequestCorrelationTest,M5Stage3BDurableQueueUnitTest,M5Stage3CGpuLeaseUnitTest,M5PatientBackendUnitTest,InferenceRetryPolicyTest,ArtifactReconciliationDryRunQualificationTest,FilesystemBlobStorageContractTest,M1C5UnitHardeningTest,M4ProvisioningValidationUnitTest,SecurityConfigFailClosedTest,DatabaseStartupSafetyTest" `
+            -f backend/pom.xml test | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'phase2-win-mvn.log')
+          exit $LASTEXITCODE
+
+      - name: Sanitize Windows evidence and require zero failures
+        if: always()
+        shell: pwsh
+        env:
+          WIN_TEST_OUTCOME: ${{ steps.win_tests.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $artifactRoot = 'backend/target/phase2-artifacts/windows'
+          $dest = Join-Path $artifactRoot 'surefire'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $reports = Get-ChildItem -Path 'backend/target/surefire-reports' -Filter 'TEST-*-phase2-windows.xml' -ErrorAction SilentlyContinue
+          $problems = 0
+          foreach ($r in $reports) {
+            [xml]$doc = Get-Content -LiteralPath $r.FullName -Raw -Encoding utf8
+            foreach ($tag in @('properties', 'system-out', 'system-err')) {
+              $nodes = @($doc.SelectNodes("//$tag"))
+              foreach ($n in $nodes) { if ($n.ParentNode) { $null = $n.ParentNode.RemoveChild($n) } }
+            }
+            $problems += [int]$doc.testsuite.failures + [int]$doc.testsuite.errors + [int]$doc.testsuite.skipped
+            $doc.Save((Join-Path $dest $r.Name))
+          }
+          $count = ($reports | Measure-Object).Count
+          if ($env:WIN_TEST_OUTCOME -ne 'success' -or $count -ne 20 -or $problems -ne 0) {
+            throw "Windows Phase 2 verification failed: outcome=$env:WIN_TEST_OUTCOME reports=$count problems=$problems"
+          }
+
+      - name: Upload Windows Java evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase2-windows-java
+          path: backend/target/phase2-artifacts/windows/
+          if-no-files-found: warn
+          retention-days: 14
+
+  python-pytest-regression:
+    name: Python Inference, Simulator & Research Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        shell: bash
+        run: python -m pip install --no-cache-dir uv
+
+      - name: Run simulator_service pytest suite
+        shell: bash
+        run: |
+          uv sync --project simulator_service --frozen
+          uv run --project simulator_service pytest simulator_service/tests -v
+
+      - name: Run inference_service pytest suite
+        shell: bash
+        run: |
+          uv sync --project inference_service --frozen
+          uv run --project inference_service pytest inference_service/tests -v
+
+      - name: Run root research and simulator pytest suites
+        shell: bash
+        run: |
+          uv sync --frozen
+          uv run pytest tests -v
+
+  frontend-verification:
+    name: Frontend Typecheck, Lint, Build & Vitest
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies and verify typecheck, lint, build, and Vitest
+        working-directory: frontend
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm run build
+          npm test

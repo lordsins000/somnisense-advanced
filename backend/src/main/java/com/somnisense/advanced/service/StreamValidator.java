@@ -49,7 +49,8 @@ public class StreamValidator {
     public int validateAndExtractSampleRateHz(DomainEnums.StreamKind kind, Path filePath) {
         return switch (kind) {
             case RAW_AUDIO_WAV -> validateWavPcm16(filePath).sampleRateHz();
-            case SPO2_1HZ_CSV, HR_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, false).sampleRateHz();
+            case SPO2_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, true).sampleRateHz();
+            case HR_1HZ_CSV -> validatePhysCsv1Hz(kind, filePath, false).sampleRateHz();
             case ANNOTATIONS_JSON -> validateAnnotationsJson(filePath);
         };
     }
@@ -219,7 +220,7 @@ public class StreamValidator {
                 } catch (NumberFormatException ex) {
                     throw new ApiExceptions.InvalidStreamException("Invalid numeric timestamp in CSV row " + (rowCount + 1));
                 }
-                boolean badOrder = strictFinalizationMode ? (tRel <= prevTRel) : (tRel < prevTRel);
+                boolean badOrder = tRel <= prevTRel;
                 double maxAllowedTimestamp = strictFinalizationMode ? MAX_SPO2_TIMESTAMP_SECONDS : MAX_DURATION_SECONDS;
                 if (!Double.isFinite(tRel) || tRel < 0.0 || badOrder || tRel > maxAllowedTimestamp) {
                     throw new ApiExceptions.InvalidStreamException(

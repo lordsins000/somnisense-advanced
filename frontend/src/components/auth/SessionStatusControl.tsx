@@ -68,6 +68,10 @@ export function SessionStatusControl() {
           {auth.session.displayName ?? auth.session.subject}
         </Badge>
 
+        <Badge variant="neutral" mono className="hidden md:inline-flex" title={auth.activeTenantId ?? 'Default active tenant binding'}>
+          {auth.activeTenantId ? `Tenant ${auth.activeTenantId.slice(0, 8)}…` : 'Tenant: Default'}
+        </Badge>
+
         <Badge variant="neutral" mono className="hidden sm:inline-flex">
           {auth.authMode === 'bff-oidc'
             ? auth.session.roles.join(', ') || auth.session.accountStatus || 'authenticated'

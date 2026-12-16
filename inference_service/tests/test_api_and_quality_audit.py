@@ -407,7 +407,9 @@ def test_quality_audit_strict_causality_wav_edge_cases_and_csv_errors(tmp_path: 
         )
         assert r_44_r7.status_code == 200
         assert r_44_r7.json()["sample_rate_hz_input"] == 44100
-        assert r_44_r7.json()["valid_audio_pct"] == round(33.0 / 35.0 * 100.0, 4)
+        # Phase 2 Workstream B: audio-only timeline applies sync_intercept_s=2.0 -> 37s total without truncating [35, 37)
+        assert r_44_r7.json()["n_seconds_evaluated"] == 37
+        assert r_44_r7.json()["valid_audio_pct"] == round(35.0 / 37.0 * 100.0, 4)
 
         # Direct causal invariance on 44.1 kHz via quality_audit._stream_summary_and_4khz_mono (no future sample leak)
         from somnisense_inference.quality_audit import _read_and_validate_wav_header, _stream_summary_and_4khz_mono

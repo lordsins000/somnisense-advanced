@@ -90,6 +90,7 @@ describe('BFF OIDC AuthAdapter and SPA CSRF protection', () => {
       getAccessToken: () => null,
       isTokenExpired: () => false,
       onUnauthorized: vi.fn(),
+      shouldRefreshMissingCsrfCookie: () => true,
     });
     const adapter = createBffOidcAuthAdapter(client, navigateSpy);
     const session = await adapter.loadCurrentSession?.();
@@ -160,6 +161,7 @@ describe('BFF OIDC AuthAdapter and SPA CSRF protection', () => {
       getAccessToken: () => null,
       isTokenExpired: () => false,
       onUnauthorized: vi.fn(),
+      shouldRefreshMissingCsrfCookie: () => true,
     });
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -214,6 +216,7 @@ describe('BFF OIDC AuthAdapter and SPA CSRF protection', () => {
       getAccessToken: () => null,
       isTokenExpired: () => false,
       onUnauthorized: vi.fn(),
+      shouldRefreshMissingCsrfCookie: () => true,
     });
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -260,5 +263,131 @@ describe('BFF OIDC AuthAdapter and SPA CSRF protection', () => {
         [CSRF_HEADER_NAME]: 'suspended-csrf-token',
       });
     });
+  });
+
+  it('refreshes expired CSRF cookie once before unsafe BFF requests without ever retrying mutations on 403', async () => {
+    document.cookie = `${CSRF_COOKIE_NAME}=; Path=/; Max-Age=0`;
+    let postCount = 0;
+    let csrfRefreshCount = 0;
+    let failMutationWith403 = false;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/auth/csrf') {
+        csrfRefreshCount += 1;
+        const fresh = `fresh-csrf-${csrfRefreshCount}`;
+        document.cookie = `${CSRF_COOKIE_NAME}=${fresh}; Path=/`;
+        return Promise.resolve(
+          new Response(JSON.stringify({ token: fresh }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/v1/sessions' && init?.method === 'POST') {
+        postCount += 1;
+        if (failMutationWith403) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ title: 'Access denied', detail: 'Invalid CSRF token', status: 403 }),
+              { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+            ),
+          );
+        }
+        return Promise.resolve(new Response('{"sessionId":"s1"}', { status: 201 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    const client = new ApiClient({
+      getAccessToken: () => null,
+      isTokenExpired: () => false,
+      onUnauthorized: vi.fn(),
+      shouldRefreshMissingCsrfCookie: () => true,
+    });
+
+    await client.post('/sessions', { durationSeconds: 10 });
+    expect(csrfRefreshCount).toBe(1);
+    expect(postCount).toBe(1);
+    const firstPost = fetchSpy.mock.calls.find(([u, init]) => u === '/api/v1/sessions' && init?.method === 'POST');
+    expect(firstPost?.[1]?.headers).toMatchObject({ [CSRF_HEADER_NAME]: 'fresh-csrf-1' });
+
+    // Expire cookie again and force backend 403 -> must NEVER blindly retry the POST mutation
+    document.cookie = `${CSRF_COOKIE_NAME}=; Path=/; Max-Age=0`;
+    failMutationWith403 = true;
+    await expect(client.post('/sessions', { durationSeconds: 10 })).rejects.toMatchObject({ status: 403 });
+    expect(csrfRefreshCount).toBe(2);
+    expect(postCount).toBe(2);
+  });
+
+  it('surfaces non-401 OIDC bootstrap error and displays active tenant context when authenticated', async () => {
+    const navigateSpy = vi.fn();
+    const client = new ApiClient({
+      getAccessToken: () => null,
+      isTokenExpired: () => false,
+      onUnauthorized: vi.fn(),
+      shouldRefreshMissingCsrfCookie: () => true,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/auth/me') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ title: 'Service Unavailable', detail: 'DB recovering', status: 503 }),
+            { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    const adapter = createBffOidcAuthAdapter(client, navigateSpy);
+    const routes = createAppRoutes({ authAdapterOverride: adapter });
+    const router = createMemoryRouter(routes, { initialEntries: ['/research'] });
+    const { unmount } = render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Authentication Error' })).toBeInTheDocument();
+    });
+    expect(screen.getByText('Auth Error')).toBeInTheDocument();
+    unmount();
+
+    // Authenticated user sees active tenant badge in header bar
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/auth/me') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              userId: '00000000-0000-4000-8000-000000000101',
+              oidcIssuer: 'http://127.0.0.1:8180/realms/somnisense-research',
+              oidcSubject: 'kc-sub-tenant',
+              displayName: 'Tenant Viewer',
+              accountStatus: 'ACTIVE',
+              platformRoles: [],
+              tenantMemberships: [],
+              activatedAt: '2026-12-09T12:00:00Z',
+              suspendedAt: null,
+              createdAt: '2026-12-09T12:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/auth/csrf') {
+        return Promise.resolve(new Response('{"token":"t"}', { status: 200 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const routes2 = createAppRoutes({ authAdapterOverride: createBffOidcAuthAdapter(client, navigateSpy) });
+    const router2 = createMemoryRouter(routes2, { initialEntries: ['/'] });
+    render(<RouterProvider router={router2} />);
+    await waitFor(() => {
+      expect(screen.getByText('Tenant Viewer')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Tenant: Default')).toBeInTheDocument();
   });
 });

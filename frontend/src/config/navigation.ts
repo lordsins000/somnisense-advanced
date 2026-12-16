@@ -227,12 +227,6 @@ export function getRouteBreadcrumbMeta(pathname: string): {
       sectionLabel: NAV_GROUP_LABELS.ingest,
     };
   }
-  if (normalized.startsWith('/patients/')) {
-    return {
-      pageTitle: 'Patient Detail',
-      sectionLabel: NAV_GROUP_LABELS.governance,
-    };
-  }
   if (normalized === '/gateway-access') {
     return {
       pageTitle: 'Gateway Session',

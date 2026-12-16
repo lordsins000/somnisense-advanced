@@ -5,9 +5,14 @@ import com.somnisense.advanced.web.ApiExceptions;
 import com.somnisense.advanced.service.OperationalMetrics;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.file.Files;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.CopyOption;
+import java.nio.file.FileSystemException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -78,7 +83,7 @@ public class LocalFilesystemBlobStorageAdapter implements BlobStoragePort {
             tmp = Files.createTempFile(stagingDir, "ingest_", ".tmp");
             MessageDigest md = sha256Digest();
             byte[] buf = new byte[65536];
-            try (OutputStream out = Files.newOutputStream(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
                 int read;
                 while ((read = inputStream.read(buf)) != -1) {
                     total += read;
@@ -86,8 +91,12 @@ public class LocalFilesystemBlobStorageAdapter implements BlobStoragePort {
                         throw new ApiExceptions.PayloadTooLargeException("Stream exceeds maximum allowed byte limit.");
                     }
                     md.update(buf, 0, read);
-                    out.write(buf, 0, read);
+                    ByteBuffer bb = ByteBuffer.wrap(buf, 0, read);
+                    while (bb.hasRemaining()) {
+                        channel.write(bb);
+                    }
                 }
+                channel.force(true);
             }
             if (total <= 0L) {
                 throw new ApiExceptions.InvalidStreamException("Stream payload must not be empty.");
@@ -310,8 +319,47 @@ public class LocalFilesystemBlobStorageAdapter implements BlobStoragePort {
         }
     }
 
+    private static final int MAX_ATOMIC_MOVE_CONTENTION_ATTEMPTS = 24;
+    private static final long INITIAL_CONTENTION_BACKOFF_MS = 2L;
+    private static final long MAX_CONTENTION_BACKOFF_MS = 20L;
+
     private void moveAtomically(Path src, Path dst) throws IOException {
-        atomicMoveOperation.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        long delayMs = INITIAL_CONTENTION_BACKOFF_MS;
+        for (int attempt = 1; attempt <= MAX_ATOMIC_MOVE_CONTENTION_ATTEMPTS; attempt++) {
+            try {
+                atomicMoveOperation.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                syncDirectoryBestEffort(dst.getParent());
+                return;
+            } catch (AtomicMoveNotSupportedException | NoSuchFileException nonRetryable) {
+                throw nonRetryable;
+            } catch (FileSystemException ex) {
+                if (!isTransientWindowsReplacementContention(ex, dst) || attempt == MAX_ATOMIC_MOVE_CONTENTION_ATTEMPTS) {
+                    throw ex;
+                }
+                try {
+                    Thread.sleep(delayMs);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw ex;
+                }
+                delayMs = Math.min(MAX_CONTENTION_BACKOFF_MS, delayMs * 2L);
+            }
+        }
+    }
+
+    private static boolean isTransientWindowsReplacementContention(FileSystemException ex, Path dst) {
+        return Files.exists(dst) && (ex instanceof AccessDeniedException || ex.getClass() == FileSystemException.class);
+    }
+
+    private static void syncDirectoryBestEffort(Path dir) {
+        if (dir == null) {
+            return;
+        }
+        try (FileChannel dirChannel = FileChannel.open(dir, StandardOpenOption.READ)) {
+            dirChannel.force(true);
+        } catch (IOException | UnsupportedOperationException ignored) {
+            // Directory fsync is supported on POSIX filesystems (Linux ext4/xfs) and ignored on Windows NTFS.
+        }
     }
 
     private static MessageDigest sha256Digest() {

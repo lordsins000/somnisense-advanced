@@ -66,6 +66,8 @@ export interface ApiClientDependencies {
   isTokenExpired: () => boolean;
   onUnauthorized: (reason: AuthTerminationReason) => void;
   getActiveTenantId?: () => string | null;
+  /** Only enabled in BFF cookie-session (OIDC) mode to refresh an expired XSRF-TOKEN once before unsafe calls. */
+  shouldRefreshMissingCsrfCookie?: () => boolean;
   baseUrl?: string;
   defaultTimeoutMs?: number;
 }
@@ -200,11 +202,80 @@ export class ApiClient {
   private readonly baseUrl: string;
   private readonly defaultTimeoutMs: number;
   private readonly deps: ApiClientDependencies;
+  private csrfRefreshInFlight: Promise<string | null> | null = null;
 
   constructor(deps: ApiClientDependencies) {
     this.deps = deps;
     this.baseUrl = resolveApiBaseUrl(deps.baseUrl);
     this.defaultTimeoutMs = deps.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  private needsCsrfCookieRefresh(
+    token: string | null,
+    method: string,
+    explicitHeaderValue: string | undefined,
+  ): boolean {
+    if (!isUnsafeHttpMethod(method) || explicitHeaderValue || token !== null) {
+      return false;
+    }
+    if (!this.deps.shouldRefreshMissingCsrfCookie?.()) {
+      return false;
+    }
+    return readCsrfCookieToken() === null;
+  }
+
+  /**
+   * Obtains a fresh CSRF token once before sending an unsafe BFF cookie-session request
+   * when XSRF-TOKEN is absent/expired, without ever retrying a submitted mutation.
+   */
+  private resolveCsrfTokenForUnsafeRequest(
+    token: string | null,
+    method: string,
+    explicitHeaderValue: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<string | null> | string | null {
+    if (!isUnsafeHttpMethod(method)) {
+      return null;
+    }
+    if (explicitHeaderValue) {
+      return explicitHeaderValue;
+    }
+    const existing = readCsrfCookieToken();
+    if (existing !== null) {
+      return existing;
+    }
+    if (!this.needsCsrfCookieRefresh(token, method, explicitHeaderValue)) {
+      return null;
+    }
+    if (this.csrfRefreshInFlight === null) {
+      const csrfUrl = buildRelativeEndpointUrl(this.baseUrl, '/auth/csrf');
+      this.csrfRefreshInFlight = fetch(csrfUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+        signal,
+      })
+        .then(async (res) => {
+          const fromCookie = readCsrfCookieToken();
+          if (fromCookie !== null) {
+            return fromCookie;
+          }
+          if (!res.ok) {
+            return null;
+          }
+          try {
+            const payload = (await res.json()) as { token?: unknown };
+            return typeof payload.token === 'string' && payload.token.length > 0 ? payload.token : null;
+          } catch {
+            return null;
+          }
+        })
+        .catch(() => null)
+        .finally(() => {
+          this.csrfRefreshInFlight = null;
+        });
+    }
+    return this.csrfRefreshInFlight;
   }
 
   get<T>(path: string, options: Omit<RequestOptions<never>, 'method' | 'body'> = {}): Promise<T> {
@@ -310,6 +381,30 @@ export class ApiClient {
       return Promise.reject(createAbortedError());
     }
 
+    const explicitCsrfHeader = options.headers?.[CSRF_HEADER_NAME];
+    if (this.needsCsrfCookieRefresh(token, method, explicitCsrfHeader)) {
+      return Promise.resolve(
+        this.resolveCsrfTokenForUnsafeRequest(token, method, explicitCsrfHeader, options.signal),
+      ).then((refreshedCsrf) =>
+        this.dispatchUploadXhr<T>(url, method, token, refreshedCsrf, options),
+      );
+    }
+
+    const immediateCsrf = explicitCsrfHeader ?? (isUnsafeHttpMethod(method) ? readCsrfCookieToken() : null);
+    return this.dispatchUploadXhr<T>(url, method, token, immediateCsrf, options);
+  }
+
+  private dispatchUploadXhr<T>(
+    url: string,
+    method: 'PUT' | 'POST',
+    token: string | null,
+    resolvedCsrfToken: string | null,
+    options: UploadFormDataOptions,
+  ): Promise<T> {
+    if (options.signal?.aborted) {
+      return Promise.reject(createAbortedError());
+    }
+
     const dispatchedToken = token;
     const timeoutMs =
       options.timeoutMs === undefined ? DEFAULT_UPLOAD_TIMEOUT_MS : options.timeoutMs;
@@ -373,11 +468,8 @@ export class ApiClient {
       if (token !== null) {
         xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       }
-      if (isUnsafeHttpMethod(method)) {
-        const csrfToken = readCsrfCookieToken();
-        if (csrfToken !== null) {
-          xhr.setRequestHeader(CSRF_HEADER_NAME, csrfToken);
-        }
+      if (isUnsafeHttpMethod(method) && resolvedCsrfToken !== null) {
+        xhr.setRequestHeader(CSRF_HEADER_NAME, resolvedCsrfToken);
       }
       if (options.headers) {
         for (const [key, value] of Object.entries(options.headers)) {
@@ -1081,7 +1173,17 @@ export class ApiClient {
       Accept: 'application/json',
       ...(options.headers ?? {}),
     };
-    if (isUnsafeHttpMethod(method) && !headers[CSRF_HEADER_NAME]) {
+    if (this.needsCsrfCookieRefresh(options.dispatchedToken, method, headers[CSRF_HEADER_NAME])) {
+      const refreshedCsrf = await this.resolveCsrfTokenForUnsafeRequest(
+        options.dispatchedToken,
+        method,
+        headers[CSRF_HEADER_NAME],
+        signal,
+      );
+      if (refreshedCsrf !== null) {
+        headers[CSRF_HEADER_NAME] = refreshedCsrf;
+      }
+    } else if (isUnsafeHttpMethod(method) && !headers[CSRF_HEADER_NAME]) {
       const csrfToken = readCsrfCookieToken();
       if (csrfToken !== null) {
         headers[CSRF_HEADER_NAME] = csrfToken;

@@ -18,7 +18,7 @@ interface StatusMeta {
 
 const STATUS_MAP: Record<SystemStatus, StatusMeta> = {
   'shell-only': {
-    label: 'UI Shell Only (M1-D0)',
+    label: 'UI Shell Only',
     variant: 'info',
     icon: <Layers className="size-3.5" />,
   },

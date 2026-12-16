@@ -23,7 +23,7 @@ export function NotFoundPage() {
         icon={<Compass className="size-5" />}
         badge={<Badge variant="warning" mono>HTTP 404 · UNKNOWN ROUTE</Badge>}
         title="The requested workspace route does not exist"
-        description={`Path "${location.pathname}" is not part of the SOMNISENSE ADVANCED M1-D0 route registry.`}
+        description={`Path "${location.pathname}" is not part of the SOMNISENSE ADVANCED workspace route registry.`}
         action={
           <Button asChild variant="primary" size="md">
             <Link to="/">

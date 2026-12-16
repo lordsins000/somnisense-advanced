@@ -343,7 +343,7 @@ def run_phase6b_quality_audit(
             stream_quality_flag = str(summary.quality_flag)
 
             n_audio_1hz = int(pcm16_4k.size // CANONICAL_SR_HZ)
-            n_target_1hz = n_spo2 if n_spo2 > 0 else n_audio_1hz
+            n_target_1hz = n_spo2 if n_spo2 > 0 else int(est.n_target_1hz)
             if n_target_1hz > MAX_RECORDING_SECONDS:
                 raise InternalSecurityError(
                     400, "INVALID_AUDIO_DURATION", f"Audio timeline exceeds {MAX_RECORDING_SECONDS}s maximum limit."

@@ -25,7 +25,7 @@ export function GatewayAccessPage() {
     <div className="space-y-6">
       <section aria-labelledby="gateway-access-heading" className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          <StatusBadge status="active" label="Protected Route · M1-D1" />
+          <StatusBadge status="active" label="Protected Route · Active" />
           <Badge variant="info" mono icon={<ShieldCheck className="size-3.5" />}>
             Role-Guarded Workspace
           </Badge>
