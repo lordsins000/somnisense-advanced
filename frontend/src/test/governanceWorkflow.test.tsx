@@ -877,4 +877,62 @@ describe('M2-D Governance Interfaces', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Assign Reviewer' })).not.toBeInTheDocument();
   });
+
+  it('C-03 & C-06: validates 128-255 reviewer subjects + URL encoding and enforces read-only ml_operator scope', async () => {
+    const calledUrls: string[] = [];
+    const { ApiClient } = await import('@/lib/api');
+    const apiClient = new ApiClient({
+      getAccessToken: () => 'header.payload.sig',
+      isTokenExpired: () => false,
+      onUnauthorized: vi.fn(),
+    });
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = extractUrl(input);
+      calledUrls.push(url);
+      if (url === '/dev-auth/token') {
+        return Promise.resolve(
+          jsonResponse({
+            accessToken: createUnsignedJwt('ml.operator', ['ml_operator']),
+            tokenType: 'Bearer',
+            expiresInSeconds: 3600,
+          }),
+        );
+      }
+      if (url === '/api/v1/models') {
+        return Promise.resolve(jsonResponse([makeModel()]));
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+
+    try {
+      // C-03: 128, 129, 255 accepted & encoded; blank and 256 rejected
+      for (const subject of ['x'.repeat(128), 'y'.repeat(129), 'z'.repeat(255), 'rev+one@example.org']) {
+        await expect(apiClient.revokeSessionReviewer(SESSION_ID, subject)).resolves.toBeUndefined();
+      }
+      expect(calledUrls).toContain(
+        `/api/v1/sessions/${SESSION_ID}/assignments/${encodeURIComponent('rev+one@example.org')}`,
+      );
+      for (const badSubject of ['   ', 'q'.repeat(256)]) {
+        let caught: unknown;
+        try {
+          await apiClient.revokeSessionReviewer(SESSION_ID, badSubject);
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toMatchObject({
+          code: 'INVALID_REVIEWER_SUBJECT',
+        });
+      }
+
+      // C-06: ml_operator accesses read-only Research Registry without researcher/admin navigation links
+      await renderSignedInRoute('/research', 'ml.operator', ['ml_operator'], fetchMock);
+      expect(await screen.findByText('Research Model Registry')).toBeInTheDocument();
+      expect(screen.getByText('P6B_Hardened6B_DualPath_PlattCal_v1')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Admin Governance/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /Patient Registry/i })).not.toBeInTheDocument();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

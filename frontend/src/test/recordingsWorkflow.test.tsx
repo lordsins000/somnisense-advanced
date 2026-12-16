@@ -433,4 +433,55 @@ describe('M1-D2 Recording Management UI workflows and RBAC', () => {
       globalThis.XMLHttpRequest = OriginalXhr;
     }
   });
+
+  it('C-02: disables MESA in CreateSessionDialog and validation while retaining historical filter option', async () => {
+    const user = userEvent.setup();
+    const { validateCreateSessionDraft } = await import('@/lib/recordings');
+    const { validateCreatePatientInput } = await import('@/lib/patients/validation');
+
+    const patientHoldErr = validateCreatePatientInput('ADV_MESA_1001', 'MESA');
+    expect(patientHoldErr).toMatch(/on hold/i);
+    const sessionHoldRes = validateCreateSessionDraft({
+      patientPseudonym: 'ADV_MESA_1001',
+      cohortOrigin: 'MESA',
+      syncContract: 'CONTRACT_A_RETROSPECTIVE',
+      durationSeconds: '60',
+      syncSlope: '',
+      syncInterceptS: '',
+    });
+    expect(sessionHoldRes.payload).toBeNull();
+    expect(sessionHoldRes.fieldErrors.cohortOrigin).toMatch(/on hold/i);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/sessions') {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+
+    try {
+      renderAuthenticatedApp('/recordings', 'researcher.alpha', ['researcher_analyst']);
+      await authenticateViaDialog(user);
+      const filterSelect = await screen.findByLabelText('Cohort Origin');
+      expect(within(filterSelect).getByRole('option', { name: 'MESA' })).toBeEnabled();
+
+      await user.click(screen.getAllByRole('button', { name: 'New Session' })[0]);
+      const dialog = await screen.findByRole('dialog');
+      const createCohortSelect = within(dialog).getByLabelText(/Cohort Origin/i);
+      expect(within(createCohortSelect).getByRole('option', { name: /MESA/i })).toBeDisabled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

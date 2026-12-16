@@ -300,6 +300,13 @@ def run_runtime_inference(
     fencing_tracker: Optional[GpuFencingTracker] = None,
 ) -> InferResponse:
     """Execute full causal Phase 6B inference, calibration, consensus hysteresis, and .npz persistence."""
+    if req.cohort_origin == "MESA":
+        raise InternalSecurityError(
+            400,
+            "COHORT_ON_HOLD",
+            "Cohort MESA is currently on hold under the active research dataset policy and cannot execute runtime inference.",
+        )
+
     if req.sync_contract != "CONTRACT_A_RETROSPECTIVE":
         raise InternalSecurityError(
             400,

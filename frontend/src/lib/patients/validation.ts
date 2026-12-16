@@ -31,6 +31,9 @@ export function validateCreatePatientInput(
   rawPseudonym: string,
   cohortOrigin: CohortOrigin,
 ): string | null {
+  if (cohortOrigin === 'MESA') {
+    return 'Cohort MESA is currently on hold under research dataset policy and cannot register new patients.';
+  }
   const pseudonym = rawPseudonym.trim();
   if (!PATIENT_PSEUDONYM_PATTERN.test(pseudonym)) {
     return 'Patient pseudonym must match ^ADV_[A-Z]+_[0-9]{4,}$ (for example ADV_APSAA_1001 or ADV_SIM_1001).';

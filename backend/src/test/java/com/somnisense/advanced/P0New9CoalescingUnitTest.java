@@ -169,7 +169,7 @@ class P0New9CoalescingUnitTest {
         UUID registerSessionWithAssets(UUID tenantId, String pseudonym) throws Exception {
             UUID patientId = UUID.randomUUID();
             UUID sessionId = UUID.randomUUID();
-            PatientEntity patient = new PatientEntity(pseudonym, DomainEnums.CohortOrigin.MESA, tenantId);
+            PatientEntity patient = new PatientEntity(pseudonym, DomainEnums.CohortOrigin.APSAA_V2, tenantId);
             ReflectionTestUtils.setField(patient, "patientId", patientId);
 
             RecordingSessionEntity session = new RecordingSessionEntity(

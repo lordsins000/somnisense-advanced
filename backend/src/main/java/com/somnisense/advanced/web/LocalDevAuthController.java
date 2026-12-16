@@ -5,6 +5,7 @@ import com.somnisense.advanced.service.IdentityLifecycleService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
@@ -35,7 +36,7 @@ public class LocalDevAuthController {
     }
 
     public record TokenRequest(
-            @NotBlank String subject,
+            @NotBlank @Size(max = 255) String subject,
             @NotEmpty List<String> roles
     ) {
     }

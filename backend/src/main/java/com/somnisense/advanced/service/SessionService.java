@@ -98,6 +98,12 @@ public class SessionService {
 
     @Transactional
     public ApiDtos.SessionResponse createSession(ApiDtos.CreateSessionRequest req, Authentication auth, UUID requestedTenantId) {
+        if (req.cohortOrigin() == DomainEnums.CohortOrigin.MESA) {
+            throw new ApiExceptions.InvalidRequestException(
+                    "COHORT_ON_HOLD",
+                    "Cohort MESA is currently on hold under the active research dataset policy and cannot create new sessions."
+            );
+        }
         boolean isSynthetic = req.cohortOrigin() == DomainEnums.CohortOrigin.SYNTHETIC_SIM;
         boolean matchesSimPattern = SIM_PSEUDONYM.matcher(req.patientPseudonym()).matches();
         if (isSynthetic != matchesSimPattern) {
@@ -247,6 +253,12 @@ public class SessionService {
     @Transactional
     public void revokeReviewer(UUID sessionId, String reviewerSubject, Authentication auth) {
         String normalized = reviewerSubject == null ? "" : reviewerSubject.trim();
+        if (normalized.isEmpty() || normalized.length() > 255) {
+            throw new ApiExceptions.InvalidRequestException(
+                    "INVALID_REVIEWER_SUBJECT",
+                    "Reviewer subject must be between 1 and 255 characters."
+            );
+        }
         SessionReviewerAssignmentEntity existing = assignmentRepository
                 .findBySession_SessionIdAndReviewerSubject(sessionId, normalized)
                 .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("ASSIGNMENT_NOT_FOUND", "Reviewer assignment not found."));

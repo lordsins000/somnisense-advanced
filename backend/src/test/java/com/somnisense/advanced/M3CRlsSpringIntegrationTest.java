@@ -376,8 +376,8 @@ class M3CRlsSpringIntegrationTest {
                 .andExpect(status().isOk());
 
         // AT-15: Create sessions -> relies strictly on V12 AFTER INSERT triggers (SessionService removed save calls!)
-        String sessAId = createSession(resAJwt, null, "ADV_MESA_8101", "MESA");
-        String sessBId = createSession(resBJwt, tenantBId, "ADV_MESA_8102", "MESA");
+        String sessAId = createSession(resAJwt, null, "ADV_MESA_8101", "APSAA_V2");
+        String sessBId = createSession(resBJwt, tenantBId, "ADV_MESA_8102", "APSAA_V2");
 
         // D2: Pure system_admin WITHOUT X-Tenant-ID sees 0 clinical sessions; WITH X-Tenant-ID sees only that tenant
         mockMvc.perform(get("/api/v1/sessions")

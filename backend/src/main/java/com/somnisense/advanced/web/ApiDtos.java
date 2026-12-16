@@ -77,7 +77,7 @@ public final class ApiDtos {
     }
 
     public record AssignReviewerRequest(
-            @NotBlank String reviewerSubject
+            @NotBlank @Size(max = 255) String reviewerSubject
     ) {
     }
 

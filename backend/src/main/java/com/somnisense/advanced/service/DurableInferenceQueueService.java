@@ -75,6 +75,27 @@ public class DurableInferenceQueueService {
         }
     }
 
+    public record NormalizedSyncParameters(double syncSlope, double syncInterceptS) {
+    }
+
+    public static NormalizedSyncParameters normalizeSyncParameters(Double syncSlope, Double syncInterceptS) {
+        double effectiveSlope = syncSlope != null ? syncSlope : 1.0;
+        double effectiveIntercept = syncInterceptS != null ? syncInterceptS : 0.0;
+        if (!Double.isFinite(effectiveSlope) || effectiveSlope < 0.1 || effectiveSlope > 10.0) {
+            throw new ApiExceptions.InvalidRequestException(
+                    "INVALID_SYNC_PARAMS",
+                    "syncSlope must be finite and within [0.1, 10.0]."
+            );
+        }
+        if (!Double.isFinite(effectiveIntercept) || Math.abs(effectiveIntercept) > 172_800.0) {
+            throw new ApiExceptions.InvalidRequestException(
+                    "INVALID_SYNC_PARAMS",
+                    "syncInterceptS must be finite and within [-172800, 172800]."
+            );
+        }
+        return new NormalizedSyncParameters(effectiveSlope, effectiveIntercept);
+    }
+
     public record ClaimedRunInputs(
             String patientPseudonym,
             DomainEnums.CohortOrigin cohortOrigin,
@@ -383,6 +404,16 @@ public class DurableInferenceQueueService {
                     ModelVersionEntity model = modelVersionRepository.findById(lease.modelVersionId())
                             .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("MODEL_NOT_FOUND", "Model version not found."));
                     PatientEntity patient = session.getPatient();
+                    if (patient.getCohortOrigin() == DomainEnums.CohortOrigin.MESA) {
+                        throw new ApiExceptions.InvalidRequestException(
+                                "COHORT_ON_HOLD",
+                                "Cohort MESA is currently on hold under the active research dataset policy and cannot execute inference."
+                        );
+                    }
+                    NormalizedSyncParameters sync = normalizeSyncParameters(
+                            session.getSyncSlope(),
+                            session.getSyncInterceptS()
+                    );
 
                     List<StreamAssetEntity> assets = streamAssetRepository.findAllBySession_SessionIdOrderByCreatedAtAsc(lease.sessionId());
                     StreamAssetEntity audio = assets.stream()
@@ -407,8 +438,8 @@ public class DurableInferenceQueueService {
                             null,
                             null,
                             run.getSyncContractUsed(),
-                            session.getSyncSlope(),
-                            session.getSyncInterceptS(),
+                            sync.syncSlope(),
+                            sync.syncInterceptS(),
                             run.getQcRuleProfile(),
                             run.isApplyQualitySafetyRules(),
                             run.getOperatingRegime(),

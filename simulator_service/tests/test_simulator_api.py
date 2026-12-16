@@ -539,3 +539,92 @@ def test_portable_storage_root_defaults_and_blank_rejection(tmp_path: Path, monk
 
     with pytest.raises(ValueError):
         SimulatorServiceSettings(storage_root="   ", simulator_service_token=_TOKEN)
+
+
+def test_c03_actor_subject_255_length_alignment_and_url_encoding(tmp_path: Path) -> None:
+    import urllib.parse
+
+    sid = uuid.uuid4()
+    wav_key, wav_sha, _, csv_key, csv_sha = _setup_session_files(tmp_path, sid)
+    settings = SimulatorServiceSettings(storage_root=tmp_path, simulator_service_token=_TOKEN)
+    app = create_app(settings)
+    with TestClient(app) as client:
+        for actor in ["a" * 128, "b" * 129, "c" * 255, "rev+one@example.org"]:
+            r_init = client.post(
+                "/internal/v1/playbacks",
+                headers=_headers(),
+                json={
+                    "session_id": str(sid),
+                    "finalized": True,
+                    "finalized_at": datetime.now(timezone.utc).isoformat(),
+                    "provenance": "REAL_RECORDING",
+                    "sync_contract": "CONTRACT_A_RETROSPECTIVE",
+                    "duration_seconds": 10.0,
+                    "actor_subject": actor,
+                    "audio": {"storage_key": wav_key, "sha256_hex": wav_sha},
+                    "spo2": {"storage_key": csv_key, "sha256_hex": csv_sha},
+                },
+            )
+            assert r_init.status_code == 201, actor
+            pid = r_init.json()["playback_id"]
+
+            encoded_actor = urllib.parse.quote(actor, safe="")
+            r_get = client.get(
+                f"/internal/v1/playbacks/{pid}?session_id={sid}&actor_subject={encoded_actor}",
+                headers=_headers(),
+            )
+            assert r_get.status_code == 200
+
+            r_ctrl = client.post(
+                f"/internal/v1/playbacks/{pid}/control",
+                headers=_headers(),
+                json={"session_id": str(sid), "actor_subject": actor, "action": "play"},
+            )
+            assert r_ctrl.status_code == 200
+            r_pause = client.post(
+                f"/internal/v1/playbacks/{pid}/control",
+                headers=_headers(),
+                json={"session_id": str(sid), "actor_subject": actor, "action": "pause"},
+            )
+            assert r_pause.status_code == 200
+
+            r_win = client.post(
+                f"/internal/v1/playbacks/{pid}/window",
+                headers=_headers(),
+                json={"session_id": str(sid), "actor_subject": actor, "window_s": 1.0, "start_s": 0.0},
+            )
+            assert r_win.status_code == 200
+
+            r_del = client.delete(
+                f"/internal/v1/playbacks/{pid}?session_id={sid}&actor_subject={encoded_actor}",
+                headers=_headers(),
+            )
+            assert r_del.status_code == 204
+
+        for bad_actor in ["", "   ", "d" * 256]:
+            r_bad_init = client.post(
+                "/internal/v1/playbacks",
+                headers=_headers(),
+                json={
+                    "session_id": str(sid),
+                    "finalized": True,
+                    "finalized_at": datetime.now(timezone.utc).isoformat(),
+                    "provenance": "REAL_RECORDING",
+                    "sync_contract": "CONTRACT_A_RETROSPECTIVE",
+                    "duration_seconds": 10.0,
+                    "actor_subject": bad_actor,
+                    "audio": {"storage_key": wav_key, "sha256_hex": wav_sha},
+                    "spo2": {"storage_key": csv_key, "sha256_hex": csv_sha},
+                },
+            )
+            assert r_bad_init.status_code == 422
+
+        pid_dummy = uuid.uuid4()
+        assert client.get(
+            f"/internal/v1/playbacks/{pid_dummy}?session_id={sid}&actor_subject={'d' * 256}",
+            headers=_headers(),
+        ).status_code == 422
+        assert client.get(
+            f"/internal/v1/playbacks/{pid_dummy}?session_id={sid}&actor_subject=%20%20%20",
+            headers=_headers(),
+        ).status_code == 422

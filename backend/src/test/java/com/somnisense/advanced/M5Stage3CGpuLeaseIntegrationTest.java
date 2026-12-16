@@ -256,7 +256,7 @@ class M5Stage3CGpuLeaseIntegrationTest {
                             isolatedTenant, "slug-" + isolatedTenant.toString().substring(0, 8), "Stage 3C E2E Tenant"
                     );
                     jdbcTemplate.update(
-                            "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, 'ADV_CE_30001', 'MESA', ?)",
+                            "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, 'ADV_CE_30001', 'APSAA_V2', ?)",
                             patientId, isolatedTenant
                     );
                     jdbcTemplate.update(
@@ -320,7 +320,7 @@ class M5Stage3CGpuLeaseIntegrationTest {
                           "run_id":"%s",
                           "session_id":"%s",
                           "patient_pseudonym":"ADV_CE_30001",
-                          "cohort_origin":"MESA",
+                          "cohort_origin":"APSAA_V2",
                           "model_tag":"%s",
                           "bundle_id":"%s",
                           "bundle_sha256":"%s",
@@ -578,7 +578,7 @@ class M5Stage3CGpuLeaseIntegrationTest {
                 String calSha = modelInfo[2].isBlank() ? "c".repeat(64) : modelInfo[2];
                 String ok = """
                         {
-                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_CE_30003","cohort_origin":"MESA",
+                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_CE_30003","cohort_origin":"APSAA_V2",
                           "model_tag":"%s","bundle_id":"%s","bundle_sha256":"%s","calibrator_sha256":"%s",
                           "aggregation_policy":"paired_4fold","folds_executed":[0],"operating_regime":"MAXF1",
                           "hysteresis_used":{"smooth_s":1,"t_enter":0.5,"t_exit":0.3,"merge_gap_s":5,"min_dur_s":10.0},
@@ -733,7 +733,7 @@ class M5Stage3CGpuLeaseIntegrationTest {
                             tenantId, "slug-" + tenantId.toString().substring(0, 8), "Stage 3C Test Tenant"
                     );
                     jdbcTemplate.update(
-                            "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'MESA', ?)",
+                            "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'APSAA_V2', ?)",
                             patientId, pseudonym, tenantId
                     );
                     jdbcTemplate.update(

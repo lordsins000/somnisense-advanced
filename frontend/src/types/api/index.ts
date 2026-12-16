@@ -104,7 +104,7 @@ export interface TenantMembershipSummary {
   tenantSlug: string;
   userId: string;
   tenantRole: string;
-  membershipStatus: 'ACTIVE' | 'REVOKED' | 'SUSPENDED';
+  membershipStatus: 'ACTIVE' | 'SUSPENDED';
   createdAt: string;
 }
 

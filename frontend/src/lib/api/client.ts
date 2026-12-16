@@ -170,7 +170,7 @@ function validateReviewerSubject(raw: string): string {
   const trimmed = raw.trim();
   if (
     !trimmed ||
-    trimmed.length > 128 ||
+    trimmed.length > 255 ||
     trimmed === '.' ||
     trimmed === '..' ||
     trimmed.includes('..') ||
@@ -183,7 +183,8 @@ function validateReviewerSubject(raw: string): string {
       status: null,
       code: 'INVALID_REVIEWER_SUBJECT',
       title: 'Invalid Reviewer Subject',
-      message: 'Reviewer subject must be a non-blank identifier without path or dot segments.',
+      message:
+        'Reviewer subject must be 1 to 255 characters without path or dot segments.',
       retryable: false,
     });
   }

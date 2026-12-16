@@ -2298,6 +2298,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
     private record SessionEligibilitySnapshot(
             Instant purgedAt,
             DomainEnums.SessionLifecycleStatus lifecycleStatus,
+            DomainEnums.CohortOrigin cohortOrigin,
             DomainEnums.SyncContract syncContract,
             Double durationSeconds,
             Double syncSlope,
@@ -2308,6 +2309,7 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
             return new SessionEligibilitySnapshot(
                     session.getPurgedAt(),
                     session.getLifecycleStatus(),
+                    session.getPatient() != null ? session.getPatient().getCohortOrigin() : null,
                     session.getSyncContract(),
                     session.getDurationSeconds(),
                     session.getSyncSlope(),
@@ -2341,6 +2343,15 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                     new ApiExceptions.ConflictException(
                             "SESSION_NOT_ELIGIBLE",
                             "Purged, failed, or archived sessions cannot run quality assessment or inference."
+                    )
+            ));
+        }
+        if (s.cohortOrigin() == DomainEnums.CohortOrigin.MESA) {
+            return Optional.of(new EligibilityReject(
+                    opLabel + "_COHORT_ON_HOLD",
+                    new ApiExceptions.InvalidRequestException(
+                            "COHORT_ON_HOLD",
+                            "Cohort MESA is currently on hold; quality assessment and inference operations are disabled."
                     )
             ));
         }

@@ -468,11 +468,15 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     await user.click(screen.getByRole('button', { name: 'Create Patient Record' }));
     expect(await screen.findByText(/PATIENT_PSEUDONYM_UNAVAILABLE/)).toBeInTheDocument();
 
+    // C-02: MESA creation option is disabled while historical filter keeps MESA
+    const createCohortSelect = screen.getByLabelText(/Cohort Origin/i);
+    expect(within(createCohortSelect).getByRole('option', { name: /MESA/i })).toBeDisabled();
+
     await user.clear(screen.getByLabelText(/Patient Pseudonym/i));
-    await user.type(screen.getByLabelText(/Patient Pseudonym/i), 'ADV_MESA_2026');
-    await user.selectOptions(screen.getByLabelText(/Cohort Origin/i), 'MESA');
+    await user.type(screen.getByLabelText(/Patient Pseudonym/i), 'ADV_SCIENCEDB_2026');
+    await user.selectOptions(createCohortSelect, 'SCIENCEDB_19070');
     await user.click(screen.getByRole('button', { name: 'Create Patient Record' }));
-    expect(await screen.findByText(/Registered patient ADV_MESA_2026/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Registered patient ADV_SCIENCEDB_2026/i)).toBeInTheDocument();
 
     // Link ACTIVE portal account + grant consent on newly created patient
     await waitFor(() =>
@@ -499,9 +503,9 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     ).toBeInTheDocument();
 
     // Search filter inside directory
-    await user.type(screen.getByLabelText(/Search Pseudonym or UUID/i), 'ADV_MESA');
+    await user.type(screen.getByLabelText(/Search Pseudonym or UUID/i), 'ADV_SCIENCEDB');
     expect(within(directoryList).queryByRole('button', { name: /ADV_SIM_9001/i })).not.toBeInTheDocument();
-    expect(within(directoryList).getByRole('button', { name: /ADV_MESA_2026/i })).toBeInTheDocument();
+    expect(within(directoryList).getByRole('button', { name: /ADV_SCIENCEDB_2026/i })).toBeInTheDocument();
     await user.clear(screen.getByLabelText(/Search Pseudonym or UUID/i));
 
     expect((await axe.run(container)).violations).toHaveLength(0);

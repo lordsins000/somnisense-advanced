@@ -49,7 +49,7 @@ class ActuatorHealthConfigurationTest {
         assertThat(properties.getProperty("management.endpoint.health.group.readiness.include")).isEqualTo("readinessState,db");
         assertThat(properties.getProperty("management.endpoint.health.status.http-mapping.down")).isEqualTo("503");
         assertThat(properties.getProperty("management.endpoint.health.show-details")).isEqualTo("never");
-        assertThat(properties.getProperty("management.endpoints.web.exposure.include")).contains("metrics");
+        assertThat(properties.getProperty("management.endpoints.web.exposure.include")).isEqualTo("health,metrics");
     }
 
     @Test

@@ -83,6 +83,12 @@ public class PatientRegistryService {
             Authentication auth
     ) {
         String pseudonym = request.patientPseudonym().trim();
+        if (request.cohortOrigin() == DomainEnums.CohortOrigin.MESA) {
+            throw new ApiExceptions.InvalidRequestException(
+                    "COHORT_ON_HOLD",
+                    "Cohort MESA is currently on hold under the active research dataset policy and cannot register new patients."
+            );
+        }
         boolean isSynthetic = request.cohortOrigin() == DomainEnums.CohortOrigin.SYNTHETIC_SIM;
         boolean matchesSimPattern = SIM_PSEUDONYM.matcher(pseudonym).matches();
         if (isSynthetic != matchesSimPattern) {

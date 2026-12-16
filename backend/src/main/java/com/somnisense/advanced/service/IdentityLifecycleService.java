@@ -812,14 +812,16 @@ public class IdentityLifecycleService {
             Authentication actorAuth
     ) {
         String trimmed = reviewerSubject == null ? "" : reviewerSubject.trim();
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() || trimmed.length() > MAX_OIDC_SUBJECT_LENGTH) {
             throw denyGovernance(
                     actorAuth,
                     "SESSION_ASSIGN_REVIEWER",
                     "session:" + sessionId,
                     HttpStatus.BAD_REQUEST,
                     "INVALID_REVIEWER_SUBJECT",
-                    "Reviewer subject must not be blank."
+                    trimmed.isEmpty()
+                            ? "Reviewer subject must not be blank."
+                            : "Reviewer subject must not exceed 255 characters."
             );
         }
         ResolvedActorIdentity actorId = extractIdentity(actorAuth);

@@ -178,11 +178,16 @@ export function CreateSessionDialog({
                   className="flex h-9 w-full rounded-md border border-border-control bg-panel px-3 py-1.5 text-sm text-ink shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60"
                 >
                   {COHORT_ORIGINS.map((cohort) => (
-                    <option key={cohort} value={cohort}>
-                      {cohort}
+                    <option key={cohort} value={cohort} disabled={cohort === 'MESA'}>
+                      {cohort === 'MESA' ? 'MESA (On Hold)' : cohort}
                     </option>
                   ))}
                 </select>
+                {submittedOnce && validation.fieldErrors.cohortOrigin && (
+                  <p id="session-cohort-error" role="alert" className="text-xs text-status-danger-fg">
+                    {validation.fieldErrors.cohortOrigin}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">

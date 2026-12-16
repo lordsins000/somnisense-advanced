@@ -238,11 +238,14 @@ def create_app(
         playback_id: UUID,
         request: Request,
         session_id: UUID = Query(...),
-        actor_subject: str = Query(..., min_length=1, max_length=128),
+        actor_subject: str = Query(..., min_length=1, max_length=255),
     ) -> PlaybackStateResponse:
+        cleaned_actor = actor_subject.strip()
+        if not cleaned_actor:
+            raise SimHttpError(422, "VALIDATION_ERROR", "actor_subject must not be blank.")
         settings = _active_settings()
         req_id = getattr(request.state, "request_id", "unknown")
-        resp = registry.get_state(playback_id, session_id, actor_subject, settings)
+        resp = registry.get_state(playback_id, session_id, cleaned_actor, settings)
         _log_event(req_id, "sim_playback_state", playback_id=str(playback_id), state=resp.state)
         return resp
 
@@ -287,10 +290,13 @@ def create_app(
         playback_id: UUID,
         request: Request,
         session_id: UUID = Query(...),
-        actor_subject: str = Query(..., min_length=1, max_length=128),
+        actor_subject: str = Query(..., min_length=1, max_length=255),
     ) -> Response:
+        cleaned_actor = actor_subject.strip()
+        if not cleaned_actor:
+            raise SimHttpError(422, "VALIDATION_ERROR", "actor_subject must not be blank.")
         req_id = getattr(request.state, "request_id", "unknown")
-        registry.delete_playback(playback_id, session_id, actor_subject)
+        registry.delete_playback(playback_id, session_id, cleaned_actor)
         _log_event(req_id, "sim_playback_deleted", playback_id=str(playback_id))
         return Response(status_code=204)
 

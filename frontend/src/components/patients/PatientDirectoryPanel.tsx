@@ -207,8 +207,8 @@ export function PatientDirectoryPanel({
                   className="h-9 w-full rounded-md border border-border-control bg-panel px-3 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-focus"
                 >
                   {PATIENT_COHORT_OPTIONS.map((cohort) => (
-                    <option key={cohort} value={cohort}>
-                      {cohort}
+                    <option key={cohort} value={cohort} disabled={cohort === 'MESA'}>
+                      {cohort === 'MESA' ? 'MESA (On Hold)' : cohort}
                     </option>
                   ))}
                 </select>

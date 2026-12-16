@@ -651,3 +651,21 @@ def test_15_scenario_stress_matrix_and_timeline_contract(tmp_path: Path) -> None
                 "audio_mask_effective",
             }
             assert np.all(np.isfinite(z1["probs_abstain"][~z1["abstain_mask"]]))
+
+        # C-02: MESA cohort hold must fail closed on direct internal inference requests
+        r_mesa = client.post(
+            "/internal/v1/infer",
+            headers={"X-Internal-Service-Token": tok},
+            json={
+                "run_id": str(uuid.uuid4()),
+                "session_id": str(uuid.uuid4()),
+                "patient_pseudonym": "ADV_MESA_0001",
+                "cohort_origin": "MESA",
+                "assets": {"spo2_uri": "m/frac.csv", "spo2_sha256": frac_sha},
+                "model_tag": "P6B_Hardened6B_DualPath_PlattCal_v1",
+                "bundle_sha256": bundle_sha,
+                "output_npz_uri": "m/16_mesa_hold.npz",
+            },
+        )
+        assert r_mesa.status_code == 400
+        assert r_mesa.json()["error_code"] == "COHORT_ON_HOLD"

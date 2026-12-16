@@ -181,7 +181,7 @@ class P2V14DurableRetrySchedulingIntegrationTest {
                         );
                     }
                     jdbcTemplate.update(
-                            "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'MESA', ?)",
+                            "INSERT INTO public.patients (patient_id, patient_pseudonym, cohort_origin, tenant_id) VALUES (?, ?, 'APSAA_V2', ?)",
                             patientId, pseudo, tenantId
                     );
                     jdbcTemplate.update(
@@ -460,7 +460,7 @@ class P2V14DurableRetrySchedulingIntegrationTest {
                 String calSha = seeded.modelInfo()[2].isBlank() ? "c".repeat(64) : seeded.modelInfo()[2];
                 String ok = """
                         {
-                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_VFOUR_90001","cohort_origin":"MESA",
+                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_VFOUR_90001","cohort_origin":"APSAA_V2",
                           "model_tag":"%s","bundle_id":"%s","bundle_sha256":"%s","calibrator_sha256":"%s",
                           "aggregation_policy":"paired_4fold","folds_executed":[0],"operating_regime":"MAXF1",
                           "hysteresis_used":{"smooth_s":1,"t_enter":0.5,"t_exit":0.3,"merge_gap_s":5,"min_dur_s":10.0},
@@ -581,7 +581,7 @@ class P2V14DurableRetrySchedulingIntegrationTest {
                 String calSha = longRunA.modelInfo()[2].isBlank() ? "c".repeat(64) : longRunA.modelInfo()[2];
                 String ok = """
                         {
-                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_VFOUR_PREEMPT","cohort_origin":"MESA",
+                          "run_id":"%s","session_id":"%s","patient_pseudonym":"ADV_VFOUR_PREEMPT","cohort_origin":"APSAA_V2",
                           "model_tag":"%s","bundle_id":"%s","bundle_sha256":"%s","calibrator_sha256":"%s",
                           "aggregation_policy":"paired_4fold","folds_executed":[0],"operating_regime":"MAXF1",
                           "hysteresis_used":{"smooth_s":1,"t_enter":0.5,"t_exit":0.3,"merge_gap_s":5,"min_dur_s":10.0},

@@ -98,6 +98,15 @@ class InspectResponse(_StrictBase):
     research_disclaimer: str = RESEARCH_DISCLAIMER
 
 
+def _validate_actor_subject(value: str) -> str:
+    clean = value.strip()
+    if not clean:
+        raise ValueError("actor_subject must not be blank.")
+    if len(clean) > 255:
+        raise ValueError("actor_subject must not exceed 255 characters.")
+    return clean
+
+
 class InitPlaybackRequest(_StrictBase):
     session_id: UUID
     finalized: bool
@@ -108,9 +117,14 @@ class InitPlaybackRequest(_StrictBase):
     sync_intercept_s: Optional[float] = Field(default=0.0)
     duration_seconds: float
     speed: float = Field(default=1.0)
-    actor_subject: str = Field(..., min_length=1, max_length=128)
+    actor_subject: str = Field(..., min_length=1, max_length=255)
     audio: Optional[AssetSpecDto] = None
     spo2: Optional[AssetSpecDto] = None
+
+    @field_validator("actor_subject")
+    @classmethod
+    def _clean_init_actor(cls, v: str) -> str:
+        return _validate_actor_subject(v)
 
     @model_validator(mode="after")
     def _check_prereqs(self) -> "InitPlaybackRequest":
@@ -141,10 +155,15 @@ class PlaybackStateResponse(_StrictBase):
 
 class ControlPlaybackRequest(_StrictBase):
     session_id: UUID
-    actor_subject: str = Field(..., min_length=1, max_length=128)
+    actor_subject: str = Field(..., min_length=1, max_length=255)
     action: Literal["play", "pause", "resume", "seek", "set_speed", "stop", "finalize"]
     target_s: Optional[float] = None
     speed: Optional[float] = None
+
+    @field_validator("actor_subject")
+    @classmethod
+    def _clean_control_actor(cls, v: str) -> str:
+        return _validate_actor_subject(v)
 
     @model_validator(mode="after")
     def _check_params(self) -> "ControlPlaybackRequest":
@@ -161,13 +180,18 @@ class ControlPlaybackRequest(_StrictBase):
 
 class WindowReadRequest(_StrictBase):
     session_id: UUID
-    actor_subject: str = Field(..., min_length=1, max_length=128)
+    actor_subject: str = Field(..., min_length=1, max_length=255)
     window_s: float
     start_s: Optional[float] = None
     include_audio: bool = True
     include_spo2: bool = True
     max_frames: Optional[int] = Field(default=None, ge=1)
     max_rows: Optional[int] = Field(default=None, ge=1)
+
+    @field_validator("actor_subject")
+    @classmethod
+    def _clean_window_actor(cls, v: str) -> str:
+        return _validate_actor_subject(v)
 
 
 class AudioWindowDto(_StrictBase):

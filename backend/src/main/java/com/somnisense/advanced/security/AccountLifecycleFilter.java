@@ -60,7 +60,6 @@ public final class AccountLifecycleFilter extends OncePerRequestFilter {
         }
         if ("/actuator/health".equals(path)
                 || path.startsWith("/actuator/health/")
-                || "/actuator/info".equals(path)
                 || "/dev-auth/token".equals(path)
                 || "/api/v1/auth/csrf".equals(path)
                 || path.startsWith("/oauth2/")

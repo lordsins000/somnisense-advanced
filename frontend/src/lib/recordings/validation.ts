@@ -59,6 +59,10 @@ export function validateCreateSessionDraft(
   const warnings: string[] = [];
 
   const pseudonym = draft.patientPseudonym.trim();
+  if (draft.cohortOrigin === 'MESA') {
+    fieldErrors.cohortOrigin =
+      'Cohort MESA is currently on hold under research dataset policy and cannot create new sessions.';
+  }
   if (pseudonym.length === 0) {
     fieldErrors.patientPseudonym = 'Research pseudonym is required.';
   } else if (!PSEUDONYM_PATTERN.test(pseudonym)) {

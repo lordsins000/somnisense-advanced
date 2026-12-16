@@ -294,7 +294,7 @@ class P2QeConsolidatedIntegrationFailureTest {
                         runId,
                         sid,
                         pseudo.isEmpty() ? "ADV_PQE_20000" : pseudo,
-                        cohort.isEmpty() ? "MESA" : cohort,
+                        cohort.isEmpty() ? "APSAA_V2" : cohort,
                         TEST_MODEL_TAG,
                         TEST_MODEL_TAG,
                         reqBundleSha,
@@ -1188,7 +1188,7 @@ class P2QeConsolidatedIntegrationFailureTest {
                 .header("Authorization", "Bearer " + jwt)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                        {"patientPseudonym":"%s","cohortOrigin":"MESA","syncContract":"CONTRACT_A_RETROSPECTIVE","syncSlope":1.0,"syncInterceptS":0.0,"durationSeconds":60.0}
+                        {"patientPseudonym":"%s","cohortOrigin":"APSAA_V2","syncContract":"CONTRACT_A_RETROSPECTIVE","syncSlope":1.0,"syncInterceptS":0.0,"durationSeconds":60.0}
                         """.formatted(pseudonym));
         if (tenantId != null) req.header("X-Tenant-ID", tenantId.toString());
         String sid = objectMapper.readTree(mockMvc.perform(req).andExpect(status().isCreated()).andReturn()
