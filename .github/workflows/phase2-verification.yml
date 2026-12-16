@@ -215,11 +215,22 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
           $reports = Get-ChildItem -Path 'backend/target/surefire-reports' -Filter 'TEST-*-phase2-windows.xml' -ErrorAction SilentlyContinue
           $problems = 0
+          $secretRegex = '(?i)(password|secret|token|authorization|bearer\s+|jdbc:postgresql://)[^\s"<&]+'
           foreach ($r in $reports) {
             [xml]$doc = Get-Content -LiteralPath $r.FullName -Raw -Encoding utf8
             foreach ($tag in @('properties', 'system-out', 'system-err')) {
               $nodes = @($doc.SelectNodes("//$tag"))
               foreach ($n in $nodes) { if ($n.ParentNode) { $null = $n.ParentNode.RemoveChild($n) } }
+            }
+            foreach ($node in $doc.SelectNodes('//*')) {
+              if ($node.Attributes) {
+                foreach ($attr in @($node.Attributes)) {
+                  $attr.Value = [regex]::Replace($attr.Value, $secretRegex, '[REDACTED]')
+                }
+              }
+              if ($node.'#text') {
+                $node.'#text' = [regex]::Replace($node.'#text', $secretRegex, '[REDACTED]')
+              }
             }
             $problems += [int]$doc.testsuite.failures + [int]$doc.testsuite.errors + [int]$doc.testsuite.skipped
             $doc.Save((Join-Path $dest $r.Name))
@@ -262,12 +273,15 @@ jobs:
         run: |
           uv sync --project simulator_service --frozen
           uv run --project simulator_service pytest simulator_service/tests -v
+          rm -rf simulator_service/.venv
 
       - name: Run inference_service pytest suite
         shell: bash
         run: |
           uv sync --project inference_service --frozen
           uv run --project inference_service pytest inference_service/tests -v
+          rm -rf inference_service/.venv
+          uv cache clean
 
       - name: Run root research and simulator pytest suites
         shell: bash

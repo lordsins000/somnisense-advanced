@@ -249,11 +249,11 @@ export class ApiClient {
     }
     if (this.csrfRefreshInFlight === null) {
       const csrfUrl = buildRelativeEndpointUrl(this.baseUrl, '/auth/csrf');
+      // Never couple a shared pre-flight CSRF refresh to one caller's AbortSignal.
       this.csrfRefreshInFlight = fetch(csrfUrl, {
         method: 'GET',
         headers: { Accept: 'application/json' },
         credentials: 'same-origin',
-        signal,
       })
         .then(async (res) => {
           const fromCookie = readCsrfCookieToken();
@@ -275,7 +275,15 @@ export class ApiClient {
           this.csrfRefreshInFlight = null;
         });
     }
-    return this.csrfRefreshInFlight;
+    if (!signal) {
+      return this.csrfRefreshInFlight;
+    }
+    return this.csrfRefreshInFlight.then((csrfToken) => {
+      if (signal.aborted) {
+        throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+      }
+      return csrfToken;
+    });
   }
 
   get<T>(path: string, options: Omit<RequestOptions<never>, 'method' | 'body'> = {}): Promise<T> {

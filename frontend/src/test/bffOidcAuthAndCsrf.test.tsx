@@ -390,4 +390,43 @@ describe('BFF OIDC AuthAdapter and SPA CSRF protection', () => {
     });
     expect(screen.getByText('Tenant: Default')).toBeInTheDocument();
   });
+
+  it('does not abort shared /auth/csrf refresh for concurrent mutations when one caller aborts', async () => {
+    const client = new ApiClient({
+      getAccessToken: () => null,
+      isTokenExpired: () => false,
+      onUnauthorized: vi.fn(),
+      shouldRefreshMissingCsrfCookie: () => true,
+    });
+
+    let resolveCsrf: (res: Response) => void = () => {};
+    const csrfGate = new Promise<Response>((resolve) => {
+      resolveCsrf = resolve;
+    });
+    const sentHeaders: Array<string | null> = [];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/auth/csrf') {
+        expect(init?.signal).toBeUndefined();
+        return csrfGate;
+      }
+      const headers = new Headers(init?.headers);
+      sentHeaders.push(headers.get('X-XSRF-TOKEN'));
+      return Promise.resolve(new Response('{"ok":true}', { status: 200 }));
+    });
+
+    const ac1 = new AbortController();
+    const p1 = client.post('/patients', { patientPseudonym: 'ADV_TST_0001' }, { signal: ac1.signal });
+    const p2 = client.post('/patients', { patientPseudonym: 'ADV_TST_0002' });
+
+    ac1.abort();
+    document.cookie = 'XSRF-TOKEN=shared-csrf-token; path=/';
+    resolveCsrf(new Response('{"token":"shared-csrf-token"}', { status: 200 }));
+
+    await expect(p1).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(p2).resolves.toEqual({ ok: true });
+    expect(fetchSpy.mock.calls.filter(([u]) => u === '/api/v1/auth/csrf')).toHaveLength(1);
+    expect(sentHeaders).toEqual(['shared-csrf-token']);
+  });
 });

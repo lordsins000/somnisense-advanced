@@ -158,6 +158,17 @@ class WorkstreamEAndIRecoverySecurityTest {
             assertThat(restored).isNotNull();
             assertThat(restored.actorRoles()).isEqualTo("ROLE_patient");
             assertThat(restored.actorRoles()).doesNotContain("ROLE_system_admin");
+
+            // 3. Even when readTx throws inside the elevated projection block, ROLE_patient is restored cleanly
+            when(sessionRepo.findSanitizedSummaryByPatientIdAndSessionId(patientId, sessionId))
+                    .thenThrow(new IllegalStateException("simulated DB failure inside readTx"));
+            assertThatThrownBy(() -> service.getOwnSessionSummary(sessionId, patAuth))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("simulated DB failure");
+            DbExecutionContext afterException = DbContextHolder.get();
+            assertThat(afterException).isNotNull();
+            assertThat(afterException.actorRoles()).isEqualTo("ROLE_patient");
+            assertThat(afterException.actorRoles()).doesNotContain("ROLE_system_admin");
         });
         assertThat(DbContextHolder.get()).isNull();
     }
