@@ -91,7 +91,7 @@ jobs:
           cp "$RUNNER_TEMP/migration-sha256.txt" "$artifact_root/migration-sha256.txt" || true
           python3 - <<'PY'
           from pathlib import Path
-          import os, re
+          import os, re, sys
           import xml.etree.ElementTree as ET
 
           root = Path('backend/target/surefire-reports')
@@ -142,11 +142,15 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream: stream.write(text)
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
               stream.write(f'P2_XML_COUNT={len(files)}\nP2_TESTS={total}\nP2_PROBLEMS={failures+errors+skipped}\n')
+          test_outcome = os.environ.get('TEST_OUTCOME', 'unknown')
+          problems = failures + errors + skipped
+          if test_outcome != 'success' or len(files) != 36 or total < 1 or problems != 0:
+              print(
+                  f'Phase 2 Ubuntu PG19 verification failed: outcome={test_outcome} reports={len(files)} tests={total} problems={problems}',
+                  file=sys.stderr,
+              )
+              sys.exit(1)
           PY
-          if [[ "$TEST_OUTCOME" != 'success' || "$P2_XML_COUNT" -ne 36 || "$P2_TESTS" -lt 1 || "$P2_PROBLEMS" -ne 0 ]]; then
-            echo "Phase 2 Ubuntu PG19 verification failed: outcome=$TEST_OUTCOME reports=$P2_XML_COUNT tests=$P2_TESTS problems=$P2_PROBLEMS" >&2
-            exit 1
-          fi
 
       - name: Upload Ubuntu Java evidence
         if: always()

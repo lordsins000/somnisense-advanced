@@ -1177,36 +1177,36 @@ export class ApiClient {
     const timeoutMs = options.timeoutMs === undefined ? this.defaultTimeoutMs : options.timeoutMs;
     const { signal, isTimedOut, cleanup } = createCombinedRequestSignal(options.signal, timeoutMs);
 
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      ...(options.headers ?? {}),
-    };
-    if (this.needsCsrfCookieRefresh(options.dispatchedToken, method, headers[CSRF_HEADER_NAME])) {
-      const refreshedCsrf = await this.resolveCsrfTokenForUnsafeRequest(
-        options.dispatchedToken,
-        method,
-        headers[CSRF_HEADER_NAME],
-        signal,
-      );
-      if (refreshedCsrf !== null) {
-        headers[CSRF_HEADER_NAME] = refreshedCsrf;
-      }
-    } else if (isUnsafeHttpMethod(method) && !headers[CSRF_HEADER_NAME]) {
-      const csrfToken = readCsrfCookieToken();
-      if (csrfToken !== null) {
-        headers[CSRF_HEADER_NAME] = csrfToken;
-      }
-    }
-
-    let serializedBody: BodyInit | undefined;
-    if (options.body !== undefined) {
-      if (!headers['Content-Type']) {
-        headers['Content-Type'] = 'application/json';
-      }
-      serializedBody = JSON.stringify(options.body);
-    }
-
     try {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        ...(options.headers ?? {}),
+      };
+      if (this.needsCsrfCookieRefresh(options.dispatchedToken, method, headers[CSRF_HEADER_NAME])) {
+        const refreshedCsrf = await this.resolveCsrfTokenForUnsafeRequest(
+          options.dispatchedToken,
+          method,
+          headers[CSRF_HEADER_NAME],
+          signal,
+        );
+        if (refreshedCsrf !== null) {
+          headers[CSRF_HEADER_NAME] = refreshedCsrf;
+        }
+      } else if (isUnsafeHttpMethod(method) && !headers[CSRF_HEADER_NAME]) {
+        const csrfToken = readCsrfCookieToken();
+        if (csrfToken !== null) {
+          headers[CSRF_HEADER_NAME] = csrfToken;
+        }
+      }
+
+      let serializedBody: BodyInit | undefined;
+      if (options.body !== undefined) {
+        if (!headers['Content-Type']) {
+          headers['Content-Type'] = 'application/json';
+        }
+        serializedBody = JSON.stringify(options.body);
+      }
+
       const response = await fetch(url, {
         method,
         headers,

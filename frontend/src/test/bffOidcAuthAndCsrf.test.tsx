@@ -424,7 +424,7 @@ describe('BFF OIDC AuthAdapter and SPA CSRF protection', () => {
     document.cookie = 'XSRF-TOKEN=shared-csrf-token; path=/';
     resolveCsrf(new Response('{"token":"shared-csrf-token"}', { status: 200 }));
 
-    await expect(p1).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(p1).rejects.toMatchObject({ kind: 'aborted', code: 'REQUEST_ABORTED' });
     await expect(p2).resolves.toEqual({ ok: true });
     expect(fetchSpy.mock.calls.filter(([u]) => u === '/api/v1/auth/csrf')).toHaveLength(1);
     expect(sentHeaders).toEqual(['shared-csrf-token']);
