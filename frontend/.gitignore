@@ -1,0 +1,16 @@
+node_modules/
+dist/
+dist-ssr/
+coverage/
+.vite/
+*.local
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+playwright-report/
+test-results/
+
+# Override root .gitignore `*token*` strictly for non-secret token modules
+!/src/styles/tokens.css
+!/src/lib/auth/tokenStore.ts

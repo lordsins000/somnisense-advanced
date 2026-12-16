@@ -1,21 +1,23 @@
 # Dataset Access & Provenance Register — SOMNISENSE ADVANCED
 
-**Reference Date:** 1 December 2026  
-**Execution Status:** Phase 1 (Zero raw patient recordings downloaded or extracted)  
+**Reference Date:** 16 December 2026 (Dataset Strategy Synchronized)  
+**Execution Status:** Active Research Provenance Register (`ScienceDB 19070` / `APSAA v2.0` primary path; `UCDDB` pilot verified; `MESA` deferred on hold)  
 
 ---
 
-## 1. Executive Summary & Strategic Dataset Roles
+## 1. Executive Summary & Revised Strategic Dataset Roles
 
-Five candidate datasets were audited from authoritative publications, official repository documentation, and SOMNISENSE Basic QA ledgers. No single dataset simultaneously provides large-scale multi-center cohorts, broadband respiratory audio, full clinical PSG physiology, and unrestricted licensing. Therefore, SOMNISENSE ADVANCED assigns **strict, non-overlapping scientific roles** across the five candidates:
+> **Strategy Revision (1 December 2026):** Per Project-Lead decision ([`DATASET_STRATEGY_REVISION.md`](../planning/DATASET_STRATEGY_REVISION.md)), **MESA Sleep** and **PSG-Audio V3** are deferred off the critical path. **ScienceDB `19070` V5** is the **Primary Multimodal Development Cohort** (with complete model independence from SOMNISENSE Basic and mandatory disclosure of prior Basic physiological exposure).
 
-| Dataset | Assigned Role | Primary Modality Coverage | Prior Basic Exposure | Current Status |
-|---|---|---|---|---|
-| **PSG-Audio** | **Primary Audio & Acoustic–Physiological Development Cohort** | 48 kHz tracheal + ambient audio + Type-I PSG | **None** (unexplored) | `VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE` |
-| **ScienceDB `19070` (Tao et al.)** | **Separately Reserved Cross-Device Acoustic Test Set** *(non-commercial only)* | 48 kHz smartphone + 16 kHz recorder audio + 1 Hz $\text{SpO}_2$/HR/Flow | **YES — Model C `v1.0.0` trained on its 1 Hz $\text{SpO}_2$/HR** | `VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE` |
-| **MESA Sleep (NSRR)** | **Primary Large-Scale Physiological External Validation Cohort** | 1 Hz $\text{SpO}_2$/HR + 256 Hz ECG/PPG + 32 Hz RIP/Flow *(NO mic audio)* | **Pipeline ready, 0 recordings accessed** | `ACCESS_PENDING_UNVERIFIED` |
-| **UCDDB (PhysioNet)** | **Exploratory Physiological-Only Benchmark** | 128 Hz ECG + 8 Hz $\text{SpO}_2$/Flow/Effort + 8 Hz snore *(NO raw audio)* | **YES — Phase 3D-B exploratory pilot ($N=25$)** | `VERIFIED_FROM_PUBLICATION_ONLY` / `EXPLORATORY_ONLY` |
-| **OSASUD (Figshare)** | **Secondary Clinical-Shift Physiological Stress Test** *(stroke unit)* | 80 Hz ECG + 75 Hz PPG + 20 Hz Flow + 10 Hz effort/snore *(NO EEG/audio)* | **None** | `VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE` |
+| Priority | Dataset | Assigned Role | Primary Modality Coverage | Prior Basic Exposure | Current Status |
+|---:|---|---|---|---|---|
+| **1** | **ScienceDB `19070` V5** (Tao et al.) | **Primary Multimodal Development Cohort** *(non-commercial / no-redistribution policy)* | 48 kHz smartphone + 16 kHz recorder audio + 1 Hz $\text{SpO}_2$/HR/Flow | **YES — Model C `v1.0.0` trained on its 1 Hz $\text{SpO}_2$/HR** *(disclosed; zero Basic reuse)* | `DOWNLOAD_IN_PROGRESS_BY_PROJECT_LEAD` / `METADATA_INCOMPLETE` |
+| **2** | **APSAA v2.0** (Zenodo) | **Secondary Multimodal Research Cohort** | Synchronized WAV audio + polygraphy signals (32 subjects) | **None** | `VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE` |
+| **3** | **OSASUD** (Figshare) | **Physiological & Clinical-Population Robustness** *(stroke unit)* | 80-sample packed ECG/PPG + 20 Hz Flow + 10 Hz effort/snore *(NO EEG/audio)* | **None** | `METADATA_VERIFIED_PICKLE_DEFERRED` |
+| **4** | **PSG-IPA** (PhysioNet `10.13026/esx0-nw71`) | **Respiratory Annotation Agreement & Event-Scoring Robustness** | Full PSG × 12 independent expert scorers (20 nights) | **None** | `VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE` |
+| **5** | **UCDDB** (PhysioNet) | **Existing Exploratory Reader / Annotation Test Resource** | 128 Hz ECG + 8 Hz $\text{SpO}_2$/Flow/Effort + 8 Hz snore *(NO raw audio)* | **YES — Phase 3D-B exploratory pilot ($N=25$)** | `ACQUIRED_PILOT_VERIFIED` (`2` subjects) / `EXPLORATORY_ONLY` |
+| **6** | **MESA Sleep** (NSRR) | **Deferred Optional Future External Physiological Validation** | 1 Hz $\text{SpO}_2$/HR + 256 Hz ECG/PPG + 32 Hz RIP/Flow *(NO mic audio)* | **Pipeline ready, 0 recordings accessed** | `ACCESS_PENDING_UNVERIFIED` / `DEFERRED_OPTIONAL` |
+| **7** | **PSG-Audio V3** | **Deferred Optional High-Resolution PSG/Audio Resource** | 48 kHz tracheal + ambient audio + Type-I PSG | **None** | `ACCESS_REQUIRES_HUMAN_LOGIN` / `DEFERRED_OPTIONAL` |
 
 ---
 
@@ -37,40 +39,36 @@ Five candidate datasets were audited from authoritative publications, official r
 | **Completeness** | **Risk:** Full ScienceDB V1–V3 = 2,851 files; Hugging Face mirror missing **~41%** (1,171 files in `V3/APNEA_EDF` & `RML_clean`) | Audio, HR, $\text{SpO}_2$ in **50/50** patients; `Flow DR` in **36/50** patients only | Raw EDF+XML in **2,056 / 2,237** participants; home PSG dislodgement/artifacts expected | **25 / 25** non-Holter EDFs verified complete in Basic; 84% male | **30 / 30** patients; acute stroke-unit artifacts & high central/CSB prevalence |
 | **Prior Basic Exposure** | **None** | **HIGH:** Model C `v1.0.0` trained on its 1 Hz $\text{SpO}_2$/HR (`Sleep_Apnea_Dataset`) | **Zero data accessed** (`MESA_ACCESS_NOT_GRANTED`; dry-run parser built only) | **YES:** Phase 3D-B exploratory pilot (`77/77` files, `62,276` windows) | **None** |
 | **Storage Estimate** | **~986 GB** (full V1–V3) | **52.87 GB** (381 files) | **~385 GB** (2,056 raw EDFs) | **~757.4 MB** ZIP (~768.86 MB non-Holter; ~1.3 GB unzipped) | **~3.05 GB** (`dataset_OSAS.pickle`) |
-| **Key Risks** | Exceeds `I:` (245.18 GiB); mirror missing 41%; FTP friction; clinical-mic acoustics | **`CC BY-NC-ND 4.0`** bars derivative redistribution/commercial use; prior Basic exposure; $n=50$; 1 Hz physiology | Exceeds `I:` (245.18 GiB); no audio; DUA delay; home PSG artifacts | Tiny $n=25$; no broadband audio; 8 Hz resampling; thermistor-only legacy scoring | Acute **stroke-unit domain shift**; $n=30$; no EEG (arousal hypopneas missed); `pickle` deserialization risk |
+| **Key Risks** | Exceeds local external volume; mirror missing 41%; FTP friction; clinical-mic acoustics | **`CC BY-NC-ND 4.0`** bars derivative redistribution/commercial use; prior Basic exposure; $n=50$; 1 Hz physiology | Exceeds local external volume; no audio; DUA delay; home PSG artifacts | Tiny $n=25$; no broadband audio; 8 Hz resampling; thermistor-only legacy scoring | Acute **stroke-unit domain shift**; $n=30$; no EEG (arousal hypopneas missed); `pickle` deserialization risk |
 
 ---
 
 ## 3. Detailed Candidate Assessments & Governance Verdicts
 
 ### A. PSG-Audio (`10.1038/s41597-021-00977-w` / `10.11922/sciencedb.00345`)
-- **Status:** `VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE`
-- **Assessment:** PSG-Audio is the **only large-scale open dataset** pairing full clinical PSG (ECG, $\text{SpO}_2$, airflow, thoracic/abdominal effort, sleep stages) with synchronized **48 kHz 24-bit** tracheal and ambient microphone recordings (`CC BY 4.0`). It is the essential primary development cohort for SOMNISENSE ADVANCED.
-- **Unresolved Issues:**
-  1. **Mirror Completeness:** The public Hugging Face mirror (`dust-systems/psg-audio`) lacks ~41% (1,171 files) of V3 data. Phase 2 must verify official ScienceDB V3 FTP access rather than assuming mirror completeness.
-  2. **Storage Capacity:** Full ~986 GB exceeds `I:\` (`245.18 GiB` free). Phase 2 requires **selective acquisition** (downloading only selected V1–V3 recordings/batches or remote/selective retrieval where supported), **immutable preservation** of all acquired raw files in `I:\SOMNISENSE_ADVANCED_DATA\raw\`, and processing into separate derived-data directories (`interim/`, `spectrogram_cache/`) without deleting acquired raw source files as routine cleanup.
-  3. **Exact EDF/RML Schema:** Exact AASM hypopnea threshold (3% vs. 4%) and per-channel physiological sampling rates across V1–V3 must be verified directly from downloaded headers before freezing preprocessing.
+- **Status:** `ACCESS_REQUIRES_HUMAN_LOGIN` / `DEFERRED_OPTIONAL`
+- **Assessment:** PSG-Audio pairs full clinical PSG with synchronized **48 kHz 24-bit** tracheal and ambient microphone recordings (`CC BY 4.0`). Under the December 2026 Dataset Strategy Revision, it is **deferred as an optional high-resolution resource** (off the critical path) due to ~986 GB size exceeding external local storage capacity (`~245.12 GiB` noted at baseline) and ScienceDB FTP gating.
 
 ### B. ScienceDB Multimodal Dataset (`10.57760/sciencedb.19070` / `10.1038/s41597-025-05583-8`)
-- **Status:** `VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE`
-- **Prior Exposure Reconciliation:** `PHASE5B_FINAL_CLOSURE_AUDIT.md` and `SOMNISENSE_PHASE_3D_B_UCDDB_EXPLORATORY_PILOT_REPORT.md` confirm that **SOMNISENSE Basic trained Model C `v1.0.0` on the 50-patient `Sleep_Apnea_Dataset` from `10.57760/sciencedb.19070`** (1 Hz $\text{SpO}_2$ and HR). Its smartphone (48 kHz stereo) and digital voice-recorder (16 kHz mono) audio files were **never** used in Basic.
-- **Assessment:**
-  - **Do NOT describe `19070` as an unexplored cohort.** Because Basic's 16-feature whitelist, Formulation C `10 s` target, and Model C weights were derived from its 50 patients, `19070` **cannot** serve as an independent external test set for physiological Model C or models trained on it.
-  - **Authorized Role:** Reserve `19070` strictly as a **cross-device acoustic transfer evaluation set** for **PSG-Audio-trained** acoustic models (evaluating transfer from clinical tracheal/ambient microphones to consumer smartphone and voice-recorder audio). Any evaluation on `19070` **must disclose prior investigator exposure** (physiological channels used in Basic) and **must not** be represented as an entirely independent, unexposed multimodal physiological validation cohort.
-  - **Licence Constraint (`CC BY-NC-ND 4.0`):** While the *Scientific Data* article is `CC BY 4.0`, the dataset on ScienceDB carries **CC BY-NC-ND 4.0** (NonCommercial-NoDerivatives). **Derivative feature caches, transformed audio, or adapted weights derived from `19070` MUST NOT be redistributed or used commercially.**
+- **Status:** `DOWNLOAD_IN_PROGRESS_BY_PROJECT_LEAD` / `METADATA_INCOMPLETE`
+- **Prior Exposure & Model Independence:** `PHASE5B_FINAL_CLOSURE_AUDIT.md` and `SOMNISENSE_PHASE_3D_B_UCDDB_EXPLORATORY_PILOT_REPORT.md` confirm that SOMNISENSE Basic trained Model C `v1.0.0` on `19070`'s `1 Hz` $\text{SpO}_2$/HR streams (while its `48 kHz` smartphone and `16 kHz` voice-recorder audio were unused). SOMNISENSE ADVANCED **must reuse zero Basic models, weights, scalers, imputers, caches, or thresholds**, building fresh pipelines from original source data while **explicitly disclosing prior Basic physiological exposure** in all publications.
+- **Authorized Role:** **#1 Primary Multimodal Development Cohort.** Project Lead has initiated the ~52.87 GiB (`56,765,563,368` B, V5) download; post-completion integrity check, archive inspection, storage assessment, and staged extraction proceed under separate authorization.
+- **Licence Constraint (`CC BY-NC-ND 4.0`):** While V5 JSON-LD reports `CC BY 4.0`, conservative **`CC BY-NC-ND 4.0`** (non-commercial, no redistribution of derivatives) remains enforced until governing terms are conclusively established.
 
 ### C. MESA Sleep / NSRR (`sleepdata.org/datasets/mesa`)
-- **Status:** `ACCESS_PENDING_UNVERIFIED`
-- **Assessment:** MESA provides **2,056 raw overnight PSGs** with 1 Hz Nonin $\text{SpO}_2$/HR, 256 Hz ECG/PPG, 32 Hz RIP effort/flow, and dual **3% (`_hp3u_`) vs. 4% (`_hp4u_`)** hypopnea scoring. Official NSRR documentation confirms **no respiratory microphone audio** exists (only a 32 Hz Compumedics Somte vibration snore channel).
-- **Authorized Role:** Primary large-scale **external physiological validation & missing-audio stress-test cohort** (testing physiological-branch generalization, 3% vs. 4% hypopnea sensitivity, Nonin-vs-Embla device shift, and audio-absent fallback).
-- **Operational Constraints:** Do not download during Phase 1; requires human NSRR DUA approval; full ~385 GB exceeds `I:\` (`245.18 GiB` free), requiring selective stratified subsetting or streaming channel extraction (omitting unused 256 Hz EEG/EOG/EMG storage) in Phase 2+.
+- **Status:** `ACCESS_PENDING_UNVERIFIED` / `DEFERRED_OPTIONAL`
+- **Assessment:** Removed from the critical path per Project-Lead & mentor timeline guidance. Keep `mesa_reserved/` empty, do not download MESA, and do not initiate repeated NSRR follow-ups. Revisit only if approval arrives and the Project Lead explicitly authorizes its use.
+
+### F. APSAA v2.0 & PSG-IPA (Added Under Strategy Revision)
+- **APSAA v2.0 (Audio-Polygraphy Dataset for Sleep Apnea Analysis, Zenodo):** **#2 Secondary Multimodal Research Cohort** (`VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE`). 32 subjects with synchronized WAV audio and polygraphy signals (`Abdomen_EG`, `Flow_EG`, `Pulse_EG`, `Snore_EG`, `SpO2_EG`, `Thermistor_EG`, `Thorax_EG`); academic/non-commercial terms. Full file sizes, sampling rates, and license text to be verified upon acquisition.
+- **PSG-IPA (PolySomnoGraphic Inter-scorer Performance Assessment, PhysioNet `10.13026/esx0-nw71`):** **#4 Respiratory Annotation Agreement & Event-Scoring Robustness** (`VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE`). 20 full-night PSGs scored by 12 independent expert technologists (manual & computer-assisted). Selected respiratory subset to be verified upon acquisition.
 
 ### D. UCDDB v1.0.0 (`physionet.org/content/ucddb/1.0.0/`)
-- **Status:** `VERIFIED_FROM_PUBLICATION_ONLY` / `EXPLORATORY_ONLY`
+- **Status:** `ACQUIRED_PILOT_VERIFIED` (`2` subjects) / `EXPLORATORY_ONLY`
 - **Prior Exposure:** Already used extensively in SOMNISENSE Basic Phase 3D-B (`77/77` non-Holter files verified, `62,276` overlapping windows), revealing `41.4%` central/mixed events, `8 Hz` resampling mismatch, and `7.95%` SQE rejections on positive windows.
 - **Assessment:** Retains **zero broadband audio** (exported tracheal snore channel is `8 Hz`). Suitable solely as a **small ($N=25$) exploratory physiological-only sanity check** (`ODC-By v1.0`), never for acoustic claims or primary generalization claims.
 
 ### E. OSASUD (`10.1038/s41597-022-01272-y` / `10.6084/m9.figshare.19214289`)
-- **Status:** `VERIFIED_FROM_PUBLICATION_ONLY` / `METADATA_INCOMPLETE`
+- **Status:** `METADATA_VERIFIED_PICKLE_DEFERRED`
 - **Assessment:** `dataset_OSAS.pickle` (~3.05 GB, CC0) contains 30 acute/subacute **stroke-unit inpatients** monitored with Class-III PSG (**no EEG**, **no broadband audio**, 10 Hz snore). Stroke-unit pathophysiology (central/Cheyne-Stokes breathing, acute autonomic instability) and missing EEG-arousal hypopneas introduce profound clinical domain shift.
 - **Authorized Role:** Strictly **secondary physiological robustness stress test** (evaluating graceful degradation under neurological comorbidity and Class-III scoring mismatch). Must inspect/convert `.pickle` safely inside an isolated loader in Phase 2+ rather than trusting untrusted pickle execution blindly.

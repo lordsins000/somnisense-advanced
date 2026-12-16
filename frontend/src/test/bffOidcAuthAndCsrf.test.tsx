@@ -1,0 +1,264 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { ApiClient, CSRF_COOKIE_NAME, CSRF_HEADER_NAME } from '@/lib/api';
+import { createBffOidcAuthAdapter, resolveAuthMode } from '@/lib/auth';
+import { createAppRoutes } from '@/app/routes';
+
+describe('BFF OIDC AuthAdapter and SPA CSRF protection', () => {
+  afterEach(() => {
+    document.cookie = `${CSRF_COOKIE_NAME}=; Path=/; Max-Age=0`;
+    vi.restoreAllMocks();
+  });
+
+  it('resolves prod mode to bff-oidc without ever falling back to local-dev', () => {
+    expect(resolveAuthMode(false, undefined)).toBe('bff-oidc');
+    expect(resolveAuthMode(false, 'local-dev')).toBe('bff-oidc');
+    expect(resolveAuthMode(false, 'oidc-unconfigured')).toBe('oidc-unconfigured');
+    expect(resolveAuthMode(true, 'bff-oidc')).toBe('bff-oidc');
+    expect(resolveAuthMode(true, undefined)).toBe('local-dev');
+  });
+
+  it('loads BFF session via /auth/me, attaches X-XSRF-TOKEN to unsafe fetch and XHR uploads, and clears state on logout', async () => {
+    const localSetSpy = vi.spyOn(Storage.prototype, 'setItem');
+    const navigateSpy = vi.fn();
+    document.cookie = `${CSRF_COOKIE_NAME}=csrf-test-token-value; Path=/`;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/auth/me') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              userId: '00000000-0000-4000-8000-000000000101',
+              oidcIssuer: 'http://127.0.0.1:8180/realms/somnisense-research',
+              oidcSubject: 'kc-sub-001',
+              displayName: 'Keycloak Researcher',
+              accountStatus: 'ACTIVE',
+              platformRoles: [],
+              tenantMemberships: [
+                {
+                  membershipId: '00000000-0000-4000-8000-000000000201',
+                  tenantId: '00000000-0000-4000-8000-000000000001',
+                  tenantSlug: 'default_research_tenant',
+                  userId: '00000000-0000-4000-8000-000000000101',
+                  tenantRole: 'researcher_analyst',
+                  membershipStatus: 'ACTIVE',
+                  createdAt: '2026-12-09T12:00:00Z',
+                },
+              ],
+              activatedAt: '2026-12-09T12:00:00Z',
+              suspendedAt: null,
+              createdAt: '2026-12-09T12:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/auth/csrf') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              headerName: CSRF_HEADER_NAME,
+              parameterName: '_csrf',
+              token: 'csrf-test-token-value',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/sessions' && init?.method === 'POST') {
+        return Promise.resolve(new Response('{}', { status: 201, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url === '/api/v1/auth/logout' && init?.method === 'POST') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              loggedOut: true,
+              idpLogoutUrl:
+                'http://127.0.0.1:8180/realms/somnisense-research/protocol/openid-connect/logout?client_id=somnisense-bff-client',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    const client = new ApiClient({
+      getAccessToken: () => null,
+      isTokenExpired: () => false,
+      onUnauthorized: vi.fn(),
+    });
+    const adapter = createBffOidcAuthAdapter(client, navigateSpy);
+    const session = await adapter.loadCurrentSession?.();
+    expect(session).not.toBeNull();
+    expect(session?.subject).toBe('kc-sub-001');
+    expect(session?.roles).toEqual(['researcher_analyst']);
+    expect(session?.authMode).toBe('bff-oidc');
+    expect(localSetSpy).not.toHaveBeenCalled();
+
+    // Unsafe fetch POST attaches X-XSRF-TOKEN without Authorization Bearer header
+    await client.post('/sessions', { patientPseudonym: 'P1' });
+    const postCall = fetchSpy.mock.calls.find(([u]) => u === '/api/v1/sessions');
+    expect(postCall?.[1]?.headers).toMatchObject({
+      [CSRF_HEADER_NAME]: 'csrf-test-token-value',
+    });
+
+    // Multipart XMLHttpRequest PUT attaches X-XSRF-TOKEN cleanly
+    const recordedXhrHeaders: Record<string, string> = {};
+    const OriginalXhr = globalThis.XMLHttpRequest;
+    class MockXhr {
+      upload: { onprogress: ((e: ProgressEvent<EventTarget>) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      status = 201;
+      responseText = JSON.stringify({ assetId: '00000000-0000-4000-8000-000000000999' });
+      open(): void {}
+      getResponseHeader(): string | null {
+        return 'application/json';
+      }
+      setRequestHeader(k: string, v: string): void {
+        recordedXhrHeaders[k] = v;
+      }
+      send(): void {
+        queueMicrotask(() => this.onload?.());
+      }
+      abort(): void {}
+    }
+    vi.stubGlobal('XMLHttpRequest', MockXhr);
+    try {
+      const form = new FormData();
+      form.append('file', new Blob(['wav'], { type: 'audio/wav' }), 'test.wav');
+      await client.uploadFormData('/sessions/00000000-0000-4000-8000-000000000010/streams/RAW_AUDIO_WAV', {
+        method: 'PUT',
+        formData: form,
+      });
+      expect(recordedXhrHeaders[CSRF_HEADER_NAME]).toBe('csrf-test-token-value');
+      expect(recordedXhrHeaders.Authorization).toBeUndefined();
+    } finally {
+      vi.stubGlobal('XMLHttpRequest', OriginalXhr);
+    }
+
+    await adapter.signOut();
+    const logoutCall = fetchSpy.mock.calls.find(([u]) => u === '/api/v1/auth/logout');
+    expect(logoutCall?.[1]?.headers).toMatchObject({
+      [CSRF_HEADER_NAME]: 'csrf-test-token-value',
+    });
+    expect(navigateSpy).toHaveBeenCalledWith(
+      'http://127.0.0.1:8180/realms/somnisense-research/protocol/openid-connect/logout?client_id=somnisense-bff-client',
+    );
+  });
+
+  it('displays Pending Activation gate for PENDING_ACTIVATION OIDC users on protected routes', async () => {
+    const user = userEvent.setup();
+    const navigateSpy = vi.fn();
+    const client = new ApiClient({
+      getAccessToken: () => null,
+      isTokenExpired: () => false,
+      onUnauthorized: vi.fn(),
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/auth/me') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              userId: '00000000-0000-4000-8000-000000000102',
+              oidcIssuer: 'http://127.0.0.1:8180/realms/somnisense-research',
+              oidcSubject: 'kc-pending-001',
+              displayName: 'Pending User',
+              accountStatus: 'PENDING_ACTIVATION',
+              platformRoles: [],
+              tenantMemberships: [],
+              activatedAt: null,
+              suspendedAt: null,
+              createdAt: '2026-12-09T12:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/auth/csrf') {
+        return Promise.resolve(new Response('{"token":"t"}', { status: 200 }));
+      }
+      if (url === '/api/v1/auth/logout') {
+        return Promise.resolve(new Response('{"loggedOut":true,"idpLogoutUrl":null}', { status: 200 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 403 }));
+    });
+
+    const adapter = createBffOidcAuthAdapter(client, navigateSpy);
+    const routes = createAppRoutes({ authAdapterOverride: adapter });
+    const router = createMemoryRouter(routes, { initialEntries: ['/research'] });
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Account Pending Activation' })).toBeInTheDocument();
+    });
+    expect(screen.getByText('ACCOUNT_PENDING_ACTIVATION')).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole('button', { name: 'Sign Out' })[0]);
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some(([u]) => u === '/api/v1/auth/logout')).toBe(true);
+    });
+  });
+
+  it('displays Account Suspended gate, bootstraps CSRF, and permits Sign Out on 403 ACCOUNT_SUSPENDED', async () => {
+    const user = userEvent.setup();
+    const navigateSpy = vi.fn();
+    const client = new ApiClient({
+      getAccessToken: () => null,
+      isTokenExpired: () => false,
+      onUnauthorized: vi.fn(),
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/auth/me') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              errorCode: 'ACCOUNT_SUSPENDED',
+              title: 'Account Suspended',
+              detail: 'Account status SUSPENDED denies access to protected APIs.',
+              status: 403,
+            }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/auth/csrf') {
+        document.cookie = 'XSRF-TOKEN=suspended-csrf-token; path=/';
+        return Promise.resolve(new Response('{"token":"suspended-csrf-token"}', { status: 200 }));
+      }
+      if (url === '/api/v1/auth/logout') {
+        return Promise.resolve(new Response('{"loggedOut":true,"idpLogoutUrl":null}', { status: 200 }));
+      }
+      return Promise.resolve(new Response('{}', { status: 403 }));
+    });
+
+    const adapter = createBffOidcAuthAdapter(client, navigateSpy);
+    const routes = createAppRoutes({ authAdapterOverride: adapter });
+    const router = createMemoryRouter(routes, { initialEntries: ['/research'] });
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Account Suspended' })).toBeInTheDocument();
+    });
+    expect(screen.getByText('ACCOUNT_SUSPENDED')).toBeInTheDocument();
+    expect(screen.getByText('Account Suspended', { selector: 'span' })).toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some(([u]) => u === '/api/v1/auth/csrf')).toBe(true);
+
+    await user.click(screen.getAllByRole('button', { name: 'Sign Out' })[0]);
+    await waitFor(() => {
+      const logoutCall = fetchSpy.mock.calls.find(([u]) => u === '/api/v1/auth/logout');
+      expect(logoutCall).toBeDefined();
+      expect(logoutCall?.[1]?.headers).toMatchObject({
+        [CSRF_HEADER_NAME]: 'suspended-csrf-token',
+      });
+    });
+  });
+});

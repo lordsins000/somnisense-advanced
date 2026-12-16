@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "somnisense-simulator-service"
+version = "0.1.0"
+description = "Protected internal HTTP service boundary (port 8091) wrapping SOMNISENSE ADVANCED M1-C1/C2 simulator core"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.32.0,<1.0.0",
+    "pydantic>=2.9.0,<3.0.0",
+    "pydantic-settings>=2.6.0,<3.0.0",
+    "httpx>=0.27.0,<1.0.0",
+    "somnisense-sim",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+]
+
+[tool.uv.sources]
+somnisense-sim = { path = "../simulator", editable = true }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["somnisense_sim_service*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

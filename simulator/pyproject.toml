@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "somnisense-sim"
+version = "0.1.0"
+description = "Deterministic retrospective playback core for SOMNISENSE ADVANCED (M1-C1/C2)"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["somnisense_sim*"]

@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "somnisense-advanced"
 version = "0.1.0"
@@ -5,16 +9,43 @@ description = "SOMNISENSE ADVANCED: Quality-Aware Multimodal Sleep-Related Respi
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "catboost>=1.2.10",
     "defusedxml>=0.7.1",
+    "interpret-core>=0.7.8",
     "lxml>=5.3.0",
     "numpy>=2.0.0,<3.0.0",
     "pandas>=2.2.0,<3.0.0",
     "pyedflib>=0.1.38",
+    "scikit-learn>=1.9.1",
     "scipy>=1.14.0,<2.0.0",
     "soundfile>=0.12.1",
+    "torch==2.11.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3.0",
 ]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu128", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+    { index = "pytorch-cpu", marker = "sys_platform == 'darwin'" },
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
