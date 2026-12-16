@@ -1,8 +1,8 @@
 # SOMNISENSE ADVANCED — API Contract Catalog & Compatibility Matrix (Phase 0 Freeze)
 
-**Document Status:** Phase 0 Source-Verified Contract Freeze  
+**Document Status:** Phase 1 Contract-Remediated & Verified Contract Catalog  
 **Scope:** Public Spring Boot API (`:8081` local / `:8080` prod), Internal FastAPI Inference API (`:8090`), Internal FastAPI Simulator API (`:8091`), and Frontend React Gateway Client (`:5173` Vite Dev Proxy)  
-**Contract Integrity Rule:** Every endpoint, schema, validation rule, and discrepancy below is documented from source files read during Phase 0. Live runtime behavior across running processes remains **UNVERIFIED** during this read-only phase. Contracts marked **DISCREPANCY** are preserved as observed pending explicit Project Lead authorization before modification.
+**Contract Integrity Rule:** Originally frozen in Phase 0; updated in Phase 1 (`P1-B` through `P1-D`) to record the verified resolution of `C-01` through `C-06` while keeping `V1`–`V14` migrations, `PredictionRunEntity.maxAttempts = 1`, and disabled runtime retries intact.
 
 ---
 
@@ -36,7 +36,7 @@
 | `POST /logout/connect/back-channel/{registrationId}` | Spring Security OIDC Logout (`JdbcBackedOidcBackChannelLogoutHandler`) | `permitAll()`; CSRF ignored | Form param `logout_token` | `200`; revokes `SPRING_SESSION` + authorized client rows | IdP-to-BFF back-channel |
 | `GET /actuator/health`, `/actuator/health/**` | Spring Boot Actuator | `permitAll()` | — | `200` `{"status":"UP"}` / `503` (`show-details: never`) | `apiClient` uses `/actuator/health` |
 | `GET /actuator/metrics`, `/actuator/metrics/**` | Spring Boot Actuator | `ROLE_system_admin` (Chains 1 & 2) | — | `200` JSON metrics; `401`/`403` otherwise | Not mapped in frontend / Vite |
-| `GET /actuator/info` | Exposed in `application.yml:63` | Blocked by `.anyRequest().denyAll()` (`SecurityConfig.java:209`) | — | **`401` / `403`** despite `AccountLifecycleFilter:63` exemption | **Config mismatch (`401` unauth/Bearer, `403` BFF session)** |
+| `GET /actuator/info` | Not exposed (`application.yml:63` exposes `health,metrics`; `AccountLifecycleFilter` exemption removed) | Blocked by `.anyRequest().denyAll()` (`SecurityConfig.java:209`) | — | **`401` / `403`** across both Bearer & BFF chains | **Resolved (`C-04`)** |
 | `GET /v3/api-docs/**`, `/swagger-ui/**` | SpringDoc | `permitAll()` strictly under `local` profile | — | `200` (`local`) / `403` (`prod`) | Not proxied in Vite |
 
 ### 2.2 Recording Lifecycle, Streams & Assignments
@@ -44,13 +44,13 @@
 | Method & Path | Handler | `@PreAuthorize` | Request Contract & Validation (`ApiDtos.java`) | Response & Statuses | Frontend Client Status |
 |---|---|---|---|---|---|
 | `GET /api/v1/sessions` | `SessionController.listSessions` (`:52-56`) | `hasAnyRole('researcher_analyst','clinician_reviewer','system_admin')` | `X-Tenant-ID` (opt) | `200` `List<SessionResponse>` (`streams=[]`) | **Aligned** |
-| `POST /api/v1/sessions` | `SessionController.createSession` (`:58-69`) | `hasRole('researcher_analyst')` | `CreateSessionRequest(@NotBlank @Pattern("^ADV_[A-Z]+_[0-9]{4,}$") patientPseudonym, @NotNull CohortOrigin, @NotNull SyncContract, Double syncSlope, Double syncInterceptS, @NotNull @DecimalMin("0.0") Double durationSeconds)` | `201` + `Location` + `SessionResponse`; `400`/`403`/`409` | **Aligned** *(Note: accepts `MESA`; omitting `syncSlope`/`syncInterceptS` triggers queue NPE defect if run queued)* |
+| `POST /api/v1/sessions` | `SessionController.createSession` (`:58-69`) | `hasRole('researcher_analyst')` | `CreateSessionRequest(@NotBlank @Pattern("^ADV_[A-Z]+_[0-9]{4,}$") patientPseudonym, @NotNull CohortOrigin, @NotNull SyncContract, Double syncSlope, Double syncInterceptS, @NotNull @DecimalMin("0.0") Double durationSeconds)` | `201` + `Location` + `SessionResponse`; `400`/`403`/`409` | **Aligned** (`C-02` rejects new `MESA` with `400 COHORT_ON_HOLD`; `C-01` defaults omitted `syncSlope`/`syncInterceptS` in worker without mutating DB `NULL`) |
 | `GET /api/v1/sessions/{sessionId}` | `SessionController.getSession` (`:71-75`) | `@sessionAccessGuard.canReadSession` | Path `UUID sessionId` | `200` `SessionResponse` (with `streams`); `404` | **Aligned** |
 | `PUT /api/v1/sessions/{sessionId}/streams/{streamKind}` | `SessionController.uploadStreamMultipart` (`:77-91`) & `uploadStreamOctet` (`:93-107`) | `StreamUploadAuthorizationFilter` + `canModifySession` | Multipart `@RequestPart("file")` (`multipart/form-data`) OR raw `application/octet-stream` body | `201` (new) / `200` (idempotent SHA-256 replay) `StreamAssetResponse`; `400`/`409`/`413`/`500` | Frontend uses multipart `'file'` only; octet-stream unused |
 | `GET /api/v1/sessions/{sessionId}/streams` | `SessionController.listStreams` (`:109-113`) | `@sessionAccessGuard.canReadSession` | Path `UUID sessionId` | `200` `List<StreamAssetResponse>`; `404` | No `apiClient` method (reads from `GET /sessions/{id}`) |
 | `GET /api/v1/sessions/{sessionId}/streams/{streamKind}` | `SessionController.getStream` (`:115-123`) | `@sessionAccessGuard.canReadSession` | Path `UUID sessionId`, `StreamKind` | `200` `StreamAssetResponse`; `404`/`500` | No `apiClient` method |
-| `PUT /api/v1/sessions/{sessionId}/assignments` | `SessionController.assignReviewer` (`:125-133`) | `@sessionAccessGuard.canManageAssignments` | `AssignReviewerRequest(@NotBlank reviewerSubject)` | `200` `ReviewerAssignmentResponse`; `400`/`404` | **Client tighter:** `client.ts:173` caps subject `<=128` vs backend `255` |
-| `DELETE /api/v1/sessions/{sessionId}/assignments/{reviewerSubject}` | `SessionController.revokeReviewer` (`:135-144`) | `@sessionAccessGuard.canManageAssignments` | Path `UUID sessionId`, `String reviewerSubject` | `204`; `404 ASSIGNMENT_NOT_FOUND` | **Client tighter:** `client.ts:173` caps `<=128` |
+| `PUT /api/v1/sessions/{sessionId}/assignments` | `SessionController.assignReviewer` (`:125-133`) | `@sessionAccessGuard.canManageAssignments` | `AssignReviewerRequest(@NotBlank @Size(max = 255) reviewerSubject)` | `200` `ReviewerAssignmentResponse`; `400`/`404` | **Aligned (`C-03`)** (`client.ts` & `ReviewerAssignmentsCard` enforce `1..255` chars + `+` support) |
+| `DELETE /api/v1/sessions/{sessionId}/assignments/{reviewerSubject}` | `SessionController.revokeReviewer` (`:135-144`) | `@sessionAccessGuard.canManageAssignments` | Path `UUID sessionId`, `String reviewerSubject` (`1..255`) | `204`; `404 ASSIGNMENT_NOT_FOUND` | **Aligned (`C-03`)** (`encodeURIComponent` + `255`-char bound) |
 
 ### 2.3 Quality Assessment, Inference Queue, Events, Timeline & Models
 
@@ -93,7 +93,7 @@
 | `POST /api/v1/admin/users` | `GovernanceAdminController.provisionUser` (`:55-69`) | `hasRole('system_admin')` | `ProvisionUserRequest(@NotBlank @Size(max=512) oidcIssuer, @NotBlank @Size(max=255) oidcSubject, @Size(max=255) displayName)` | `201` `UserAccountDetailResponse`; `400`/`409` | **Aligned** |
 | `GET /api/v1/admin/users/{userId}` | `GovernanceAdminController.getUser` (`:77-81`) | `hasRole('system_admin')` | Path `UUID userId` | `200` `UserAccountDetailResponse`; `404` | **Aligned** |
 | `PATCH /api/v1/admin/users/{userId}/status` | `GovernanceAdminController.updateAccountStatus` (`:83-91`) | `hasRole('system_admin')` | `AccountStatusUpdateRequest(@NotNull AccountStatus)` | `200` `UserAccountResponse`; `404`/`409` | Prevents self-suspension & last-admin lockout |
-| `GET /api/v1/admin/users/{userId}/memberships` | `GovernanceAdminController.listUserMemberships` (`:93-97`) | `hasRole('system_admin')` | Path `UUID userId` | `200` `List<TenantMembershipResponse>` | No `apiClient` method; TS `membershipStatus` lists non-existent `'REVOKED'` |
+| `GET /api/v1/admin/users/{userId}/memberships` | `GovernanceAdminController.listUserMemberships` (`:93-97`) | `hasRole('system_admin')` | Path `UUID userId` | `200` `List<TenantMembershipResponse>` | **Aligned (`C-06`)**: TS `TenantMembershipSummary.membershipStatus` restricted to `'ACTIVE' \| 'SUSPENDED'` |
 | `PUT /api/v1/admin/users/{userId}/platform-roles/{roleName}` | `GovernanceAdminController.grantPlatformRole` (`:140-148`) | `hasRole('system_admin')` | Path `UUID userId`, `PlatformRoleName` | `200` `UserAccountDetailResponse`; `403`/`409` | **Aligned** |
 | `DELETE /api/v1/admin/users/{userId}/platform-roles/{roleName}` | `GovernanceAdminController.revokePlatformRole` (`:150-158`) | `hasRole('system_admin')` | Path `UUID userId`, `PlatformRoleName` | `200` `UserAccountDetailResponse`; `403`/`404`/`409` | **Aligned** |
 | `GET /api/v1/admin/tenants` | `GovernanceAdminController.listTenants` (`:99-105`) | `hasRole('system_admin')` | `X-Tenant-ID` (opt) | `200` `List<TenantResponse>` | **Aligned** |
@@ -123,7 +123,7 @@ Auth: `X-Internal-Service-Token` + `X-Request-ID`. All schemas inherit `StrictBa
 | `GET /internal/v1/readiness` | `isInferenceServiceReady` (`:232-260`) | `200 {"status":"UP"}` / `503 {"status":"DOWN"}` | `503` if bundle unverified; Java treats `404` as `true` for minimal unit stubs |
 | `GET /internal/v1/cuda-status` | `isCudaExecutionBusy` (`:262-292`) | `{"busy": bool, "active_slot": ...}` | Jackson `CudaStatusResponse(boolean busy)` ignores extra `active_slot` |
 | `POST /internal/v1/quality-audit` | `qualityAudit` (`:208-210`) | `QualityAuditRequest` (8 fields) -> `QualityAuditResponse` (23 fields) | Exact snake_case match; finite sync params; `QuantileSummaryDto` finite validator |
-| `POST /internal/v1/infer` | `inferWithGpuLease` (`:212-226`) | `InferRequest` (16 fields + `assets` 4 fields) -> `InferResponse` (32 fields + `hysteresis_params` + `events`) | Sends `X-GPU-Lease-Token` & `X-GPU-Fencing-Generation` (`GpuFencingTracker`); `InferRequest.cohort_origin` allows `MESA`; `InferRequest.sync_contract` permits `CONTRACT_B_LIVE_UNVALIDATED` (rejected in `inference_engine.py:303`); **Caller bug:** `DurableInferenceQueueService:410-411` unboxes nullable `syncSlope`/`syncInterceptS` to primitive `double`! |
+| `POST /internal/v1/infer` | `inferWithGpuLease` (`:212-226`) | `InferRequest` (16 fields + `assets` 4 fields) -> `InferResponse` (32 fields + `hysteresis_params` + `events`) | Sends `X-GPU-Lease-Token` & `X-GPU-Fencing-Generation` (`GpuFencingTracker`); `inference_engine.py` & Java gate reject `MESA` (`COHORT_ON_HOLD`); `normalizeSyncParameters` defaults null `syncSlope`/`syncInterceptS` to `1.0`/`0.0` (`C-01`) |
 | `POST /internal/v1/timeline-slice` | `timelineSlice` (`:228-230`) | `TimelineSliceRequest` (6 fields) -> `TimelineSliceResponse` (15 fields) | Exact match; `downsample_factor [1..60]`; preserves null SpO2/abstention gaps |
 
 ### 3.2 Backend <-> Virtual Simulator Service (`127.0.0.1:8091`, Untracked Workspace Module)
@@ -134,21 +134,21 @@ Auth: Distinct `X-Internal-Service-Token` (`InternalUrlValidator` forbids reuse 
 |---|---|---|---|
 | `GET /internal/v1/health`, `/liveness`, `/readiness`, `/metrics` | *(Not called by Java)* | `HealthResponse(active_playback_slots, max_playback_slots)` | Reports volatile in-memory slot count (max `32`, `8`/actor, TTL `1800s`) |
 | `POST /internal/v1/inspect` | `inspect` (`:180-182`) | `InspectRequest` -> `InspectResponse` (`wav`, `csv`) | Exact match; called during `POST .../finalize` |
-| `POST /internal/v1/playbacks` | `initPlayback` (`:184-186`) | `InitPlaybackRequest` (12 fields) -> `201 PlaybackStateResponse` (15 fields) | **BUG:** Python `actor_subject` caps `<=128` chars while backend `oidc_subject` allows `<=255` |
-| `GET /internal/v1/playbacks/{playback_id}` | `getPlaybackState` (`:188-210`) | Query `session_id`, `actor_subject` (`<=128`) | Constant-time owner match; `404` after restart |
+| `POST /internal/v1/playbacks` | `initPlayback` (`:184-186`) | `InitPlaybackRequest` (12 fields) -> `201 PlaybackStateResponse` (15 fields) | **Aligned (`C-03`)**: `actor_subject` allows `1..255` chars across Pydantic & Spring Boot |
+| `GET /internal/v1/playbacks/{playback_id}` | `getPlaybackState` (`:188-210`) | Query `session_id`, `actor_subject` (`1..255`) | Constant-time owner match; `404` after restart |
 | `POST /internal/v1/playbacks/{playback_id}/control` | `controlPlayback` (`:212-214`) | `ControlPlaybackRequest` (5 fields) -> `PlaybackStateResponse` | Exact match |
 | `POST /internal/v1/playbacks/{playback_id}/window` | `readPlaybackWindow` (`:216-218`) | `WindowReadRequest` (8 fields) -> `WindowReadResponse` | Half-open `[start_s, end_s)`; `pcm16_base64` audio + SpO2 rows; `csv_source` allows `<=172800.0` vs finalize/audit `172799.0` |
-| `DELETE /internal/v1/playbacks/{playback_id}` | `deletePlayback` (`:220-238`) | Query `session_id`, `actor_subject` (`<=128`) -> `204` | Exact match |
+| `DELETE /internal/v1/playbacks/{playback_id}` | `deletePlayback` (`:220-238`) | Query `session_id`, `actor_subject` (`1..255`) -> `204` | Exact match (`C-03`) |
 
 ---
 
-## 4. Contract Discrepancy & Freeze Disposition Summary
+## 4. Contract Discrepancy & Phase 1 Disposition Summary
 
-| ID | Severity | Contract Boundary | Finding | Phase 0 Freeze Disposition |
+| ID | Severity | Contract Boundary | Finding | Phase 1 Resolution Status |
 |---|---|---|---|---|
-| **C-01** | **HIGH** | Backend Queue -> Inference | `DurableInferenceQueueService.loadClaimedRunInputs` (`:410-411`) unboxes nullable `Double` (`syncSlope`, `syncInterceptS`) to primitive `double` (`:91-92`), throwing NPE when omitted at session creation | **Open Defect** — Fix scheduled first in Phase 1 before live E2E |
-| **C-02** | **POLICY** | Public + Internal Schema vs Research Governance | `V3`, `DomainEnums.CohortOrigin`, `ApiDtos`, `frontend` types, and `inference_service` `InferRequest` all permit `MESA` despite project hold | **Pending Project Lead Decision** (enforce hold in backend/schema/UI vs keep deferred) |
-| **C-03** | **MEDIUM** | Backend <-> Simulator & Public Reviewers | `actor_subject` capped at `128` chars in `simulator_service` (`:111,144,164`, `main.py:241,290`) and `validateReviewerSubject` (`client.ts:173`) vs backend `oidc_subject` max `255` (`IdentityLifecycleService.java:54`); `ApiDtos.AssignReviewerRequest` (`:80`) also omits `@Size(max=255)` | **Open Defect** — Align `255`-char limit & Bean Validation in Phase 1 |
-| **C-04** | **MEDIUM** | Public Actuator Security | `/actuator/info` is enabled in `application.yml:63` and exempted in `AccountLifecycleFilter.java:63`, yet blocked **`401`/`403`** by `SecurityConfig.java:209` `anyRequest().denyAll()` | **Documented Mismatch** — Align config or explicit deny in Phase 1 |
-| **C-05** | **LOW** | Backend -> Inference Persistence | `PredictionRunResponse.audioActivePct` stores `effective_audio_pct` rather than `valid_audio_pct` (`InferenceOrchestrationService.java:1482,1914`); `18` of `23` `QualityAuditResponse` fields omitted in entity/response; `InferResponse` double->float casts | **Frozen as Observed** — Document clearly; evaluate in Phase 1+ |
-| **C-06** | **LOW** | Frontend Types vs Backend Enums | `TenantMembershipSummary.membershipStatus` includes non-existent `'REVOKED'` (`types/api/index.ts:107` vs `DomainEnums.MembershipStatus`); `ml_operator` has no elevated backend endpoint privileges | **Frozen as Observed** — Clean up TS enum & role clarity in Phase 1 |
+| **C-01** | **HIGH** | Backend Queue -> Inference | `DurableInferenceQueueService.loadClaimedRunInputs` unboxed nullable `Double` (`syncSlope`, `syncInterceptS`) to primitive `double` when omitted at session creation | **RESOLVED (`P1-B` / verified `P1-D`)** — `normalizeSyncParameters` defaults null slope/intercept to `1.0`/`0.0` in memory and preserves DB `NULL` |
+| **C-02** | **POLICY** | Public + Internal Schema vs Research Governance | `MESA` hold policy needed enforcement across creation, QC, worker, and inference without breaking historical reads | **RESOLVED (`P1-B` / verified `P1-D`)** — Enforced fail-closed (`COHORT_ON_HOLD`) in Java/Python services & UI selectors while keeping historical `MESA` reads intact |
+| **C-03** | **MEDIUM** | Backend <-> Simulator & Public Reviewers | `actor_subject` / reviewer limits mismatched (`128` vs `255`), missing Bean Validation & UI `+` support | **RESOLVED (`P1-B` + UI fix)** — `1..255` bounds, traversal/control-char guards, and `+` support aligned end-to-end |
+| **C-04** | **MEDIUM** | Public Actuator Security | `/actuator/info` was listed in `application.yml` exposure and `AccountLifecycleFilter` whitelist despite `.anyRequest().denyAll()` | **RESOLVED (`P1-B`)** — Exposure set strictly to `health,metrics`; filter exemption removed; fail-closed `401`/`403` verified |
+| **C-05** | **LOW** | Backend -> Inference Persistence | `PredictionRunResponse.audioActivePct` stores `effective_audio_pct` rather than `valid_audio_pct`; 4-metric SQE subset persisted | **PRESERVED & VERIFIED (`P1-B`/`P1-D`)** — Documented explicitly and UI labeled `"Effective Audio Coverage"` |
+| **C-06** | **LOW** | Frontend Types vs Backend Enums | `TenantMembershipSummary.membershipStatus` listed non-existent `'REVOKED'`; `ml_operator` scope check | **RESOLVED (`P1-B`)** — TS type aligned to `'ACTIVE' \| 'SUSPENDED'`; `ml_operator` read-only RBAC verified |

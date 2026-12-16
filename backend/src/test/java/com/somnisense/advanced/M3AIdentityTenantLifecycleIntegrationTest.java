@@ -349,7 +349,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                         .header("X-Tenant-ID", tenantBId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"patientPseudonym":"ADV_MESA_9902","cohortOrigin":"MESA",
+                                {"patientPseudonym":"ADV_MESA_9902","cohortOrigin":"APSAA_V2",
                                 "syncContract":"CONTRACT_A_RETROSPECTIVE","syncSlope":1.0,"syncInterceptS":0.0,"durationSeconds":60}
                                 """))
                 .andExpect(status().isCreated())
@@ -392,7 +392,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                         .header("Authorization", "Bearer " + resAJwt)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"patientPseudonym":"ADV_MESA_9903","cohortOrigin":"MESA",
+                                {"patientPseudonym":"ADV_MESA_9903","cohortOrigin":"APSAA_V2",
                                 "syncContract":"CONTRACT_A_RETROSPECTIVE","syncSlope":1.0,"syncInterceptS":0.0,"durationSeconds":60}
                                 """))
                 .andExpect(status().isCreated())
@@ -449,7 +449,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                         .header("Authorization", "Bearer " + resJwt)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"patientPseudonym":"ADV_MESA_9909","cohortOrigin":"MESA",
+                                {"patientPseudonym":"ADV_MESA_9909","cohortOrigin":"APSAA_V2",
                                 "syncContract":"CONTRACT_A_RETROSPECTIVE","syncSlope":1.0,"syncInterceptS":0.0,"durationSeconds":60}
                                 """))
                 .andExpect(status().isForbidden())
@@ -479,7 +479,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                         .header("Authorization", "Bearer " + resDefaultJwt)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"patientPseudonym":"ADV_MESA_9910","cohortOrigin":"MESA",
+                                {"patientPseudonym":"ADV_MESA_9910","cohortOrigin":"APSAA_V2",
                                 "syncContract":"CONTRACT_A_RETROSPECTIVE","syncSlope":1.0,"syncInterceptS":0.0,"durationSeconds":60}
                                 """))
                 .andExpect(status().isCreated())

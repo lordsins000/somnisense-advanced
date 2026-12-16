@@ -935,4 +935,79 @@ describe('M2-D Governance Interfaces', () => {
       fetchMock.mockRestore();
     }
   });
+
+  it('C-03 UI: ReviewerAssignmentsCard accepts 255-char and + subjects while rejecting 256 chars', async () => {
+    const user = userEvent.setup();
+    const subject130 = 'r'.repeat(130);
+    const subjectPlus = 'rev+one@example.org';
+    const assignedPayloads: string[] = [];
+
+    await renderSignedInRoute(
+      `/recordings/${SESSION_ID}`,
+      'researcher.owner',
+      ['researcher_analyst'],
+      (input, init) => {
+        const url = extractUrl(input);
+        const method = init?.method ?? 'GET';
+        if (url === '/dev-auth/token') {
+          return Promise.resolve(
+            jsonResponse({
+              accessToken: createUnsignedJwt('researcher.owner', ['researcher_analyst']),
+              tokenType: 'Bearer',
+              expiresInSeconds: 3600,
+            }),
+          );
+        }
+        if (url === `/api/v1/sessions/${SESSION_ID}`) {
+          return Promise.resolve(jsonResponse(makeSession('researcher.owner')));
+        }
+        if (url === `/api/v1/sessions/${SESSION_ID}/assignments` && method === 'PUT') {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const parsed = JSON.parse(rawBody) as { reviewerSubject: string };
+          assignedPayloads.push(parsed.reviewerSubject);
+          return Promise.resolve(
+            jsonResponse({
+              assignmentId: `11111111-1111-1111-1111-11111111119${assignedPayloads.length}`,
+              sessionId: SESSION_ID,
+              reviewerSubject: parsed.reviewerSubject,
+              assignedAt: '2026-12-16T00:00:00Z',
+            }),
+          );
+        }
+        if (
+          url ===
+            `/api/v1/sessions/${SESSION_ID}/assignments/${encodeURIComponent(subjectPlus)}` &&
+          method === 'DELETE'
+        ) {
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return Promise.resolve(jsonResponse({}, 404));
+      },
+    );
+
+    const input = await screen.findByLabelText('Reviewer Subject');
+    await user.click(input);
+    await user.paste('x'.repeat(256));
+    await user.click(screen.getByRole('button', { name: 'Assign Reviewer' }));
+    expect(
+      await screen.findByText('Reviewer subject must be 255 characters or fewer.'),
+    ).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.click(input);
+    await user.paste(subject130);
+    await user.click(screen.getByRole('button', { name: 'Assign Reviewer' }));
+    expect(await screen.findByText(`Assigned reviewer "${subject130}" to session.`)).toBeInTheDocument();
+
+    await user.click(input);
+    await user.paste(subjectPlus);
+    await user.click(screen.getByRole('button', { name: 'Assign Reviewer' }));
+    expect(await screen.findByText(`Assigned reviewer "${subjectPlus}" to session.`)).toBeInTheDocument();
+    expect(assignedPayloads).toEqual([subject130, subjectPlus]);
+
+    const list = screen.getByRole('list', { name: 'Confirmed reviewer assignments' });
+    const revokeButtons = within(list).getAllByRole('button', { name: 'Revoke' });
+    await user.click(revokeButtons[0]);
+    expect(await screen.findByText(`Revoked reviewer "${subjectPlus}" from session.`)).toBeInTheDocument();
+  });
 });

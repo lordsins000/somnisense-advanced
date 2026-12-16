@@ -15,7 +15,7 @@ import {
   Label,
 } from '@/components/ui';
 
-const SUBJECT_PATTERN = /^[A-Za-z0-9._:@-]+$/;
+const SUBJECT_PATTERN = /^[A-Za-z0-9._:@+-]+$/;
 
 export interface ReviewerAssignmentsCardProps {
   sessionId: string;
@@ -58,14 +58,14 @@ export function ReviewerAssignmentsCard({
     if (!trimmed) {
       return 'Reviewer subject is required.';
     }
-    if (trimmed.length > 128) {
-      return 'Reviewer subject must be 128 characters or fewer.';
+    if (trimmed.length > 255) {
+      return 'Reviewer subject must be 255 characters or fewer.';
     }
     if (trimmed === '.' || trimmed === '..' || trimmed.includes('..')) {
       return 'Reviewer subject must not contain dot segments (. or ..).';
     }
     if (!SUBJECT_PATTERN.test(trimmed)) {
-      return 'Use only letters, numbers, dots, underscores, colons, @, or hyphens.';
+      return 'Use only letters, numbers, dots, underscores, colons, +, @, or hyphens.';
     }
     return null;
   };

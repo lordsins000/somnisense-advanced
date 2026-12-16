@@ -168,9 +168,14 @@ function validateUserUuid(userId: string): string {
 
 function validateReviewerSubject(raw: string): string {
   const trimmed = raw.trim();
+  const hasControlChar = Array.from(trimmed).some((ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || code === 0x7f;
+  });
   if (
     !trimmed ||
     trimmed.length > 255 ||
+    hasControlChar ||
     trimmed === '.' ||
     trimmed === '..' ||
     trimmed.includes('..') ||
