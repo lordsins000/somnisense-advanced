@@ -1,4 +1,4 @@
-# SOMNISENSE ADVANCED — API Contract Catalog & Compatibility Matrix (Phase 0 Freeze)
+# SOMNISENSE ADVANCED — API Contract Catalog & Compatibility Matrix (Phase 1 Reconciled)
 
 **Document Status:** Phase 1 Contract-Remediated & Verified Contract Catalog  
 **Scope:** Public Spring Boot API (`:8081` local / `:8080` prod), Internal FastAPI Inference API (`:8090`), Internal FastAPI Simulator API (`:8091`), and Frontend React Gateway Client (`:5173` Vite Dev Proxy)  
@@ -126,7 +126,7 @@ Auth: `X-Internal-Service-Token` + `X-Request-ID`. All schemas inherit `StrictBa
 | `POST /internal/v1/infer` | `inferWithGpuLease` (`:212-226`) | `InferRequest` (16 fields + `assets` 4 fields) -> `InferResponse` (32 fields + `hysteresis_params` + `events`) | Sends `X-GPU-Lease-Token` & `X-GPU-Fencing-Generation` (`GpuFencingTracker`); `inference_engine.py` & Java gate reject `MESA` (`COHORT_ON_HOLD`); `normalizeSyncParameters` defaults null `syncSlope`/`syncInterceptS` to `1.0`/`0.0` (`C-01`) |
 | `POST /internal/v1/timeline-slice` | `timelineSlice` (`:228-230`) | `TimelineSliceRequest` (6 fields) -> `TimelineSliceResponse` (15 fields) | Exact match; `downsample_factor [1..60]`; preserves null SpO2/abstention gaps |
 
-### 3.2 Backend <-> Virtual Simulator Service (`127.0.0.1:8091`, Untracked Workspace Module)
+### 3.2 Backend <-> Virtual Simulator Service (`127.0.0.1:8091`)
 
 Auth: Distinct `X-Internal-Service-Token` (`InternalUrlValidator` forbids reuse with inference token) + `X-Request-ID`. All Pydantic request/response schemas set `extra="forbid"`. Sources: [`FastApiSimulatorClient.java`](../../backend/src/main/java/com/somnisense/advanced/service/FastApiSimulatorClient.java), `simulator_service/somnisense_sim_service/{main,schemas,registry}.py`.
 
@@ -148,7 +148,7 @@ Auth: Distinct `X-Internal-Service-Token` (`InternalUrlValidator` forbids reuse 
 |---|---|---|---|---|
 | **C-01** | **HIGH** | Backend Queue -> Inference | `DurableInferenceQueueService.loadClaimedRunInputs` unboxed nullable `Double` (`syncSlope`, `syncInterceptS`) to primitive `double` when omitted at session creation | **RESOLVED (`P1-B` / verified `P1-D`)** — `normalizeSyncParameters` defaults null slope/intercept to `1.0`/`0.0` in memory and preserves DB `NULL` |
 | **C-02** | **POLICY** | Public + Internal Schema vs Research Governance | `MESA` hold policy needed enforcement across creation, QC, worker, and inference without breaking historical reads | **RESOLVED (`P1-B` / verified `P1-D`)** — Enforced fail-closed (`COHORT_ON_HOLD`) in Java/Python services & UI selectors while keeping historical `MESA` reads intact |
-| **C-03** | **MEDIUM** | Backend <-> Simulator & Public Reviewers | `actor_subject` / reviewer limits mismatched (`128` vs `255`), missing Bean Validation & UI `+` support | **RESOLVED (`P1-B` + UI fix)** — `1..255` bounds, traversal/control-char guards, and `+` support aligned end-to-end |
+| **C-03** | **MEDIUM** | Backend <-> Simulator & Public Reviewers | `actor_subject` / reviewer limits mismatched (`128` vs `255`), missing Bean Validation & UI `+` support | **RESOLVED (`P1-B` + UI fix)** — `1..255` bounds, traversal guards, and `+` support aligned across frontend/backend/simulator, with explicit ASCII control-character defense added in frontend `client.ts` & `ReviewerAssignmentsCard` |
 | **C-04** | **MEDIUM** | Public Actuator Security | `/actuator/info` was listed in `application.yml` exposure and `AccountLifecycleFilter` whitelist despite `.anyRequest().denyAll()` | **RESOLVED (`P1-B`)** — Exposure set strictly to `health,metrics`; filter exemption removed; fail-closed `401`/`403` verified |
 | **C-05** | **LOW** | Backend -> Inference Persistence | `PredictionRunResponse.audioActivePct` stores `effective_audio_pct` rather than `valid_audio_pct`; 4-metric SQE subset persisted | **PRESERVED & VERIFIED (`P1-B`/`P1-D`)** — Documented explicitly and UI labeled `"Effective Audio Coverage"` |
 | **C-06** | **LOW** | Frontend Types vs Backend Enums | `TenantMembershipSummary.membershipStatus` listed non-existent `'REVOKED'`; `ml_operator` scope check | **RESOLVED (`P1-B`)** — TS type aligned to `'ACTIVE' \| 'SUSPENDED'`; `ml_operator` read-only RBAC verified |

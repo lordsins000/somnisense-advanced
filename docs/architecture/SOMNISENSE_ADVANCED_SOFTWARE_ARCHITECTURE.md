@@ -1,53 +1,50 @@
-# SOMNISENSE ADVANCED — Software Architecture Specification (Phase 0 Reconciliation)
+# SOMNISENSE ADVANCED — Software Architecture Specification (Phase 1 Reconciled)
 
-**Document Status:** Phase 0 Architecture Baseline (Read-Only Reconciliation)  
+**Document Status:** Phase 1 Reconciled & Integration-Verified Architecture Baseline  
 **Project Scope:** Software-Only MCA Minor Project — **Non-Clinical Research Prototype (`NON_CLINICAL_RESEARCH_PROTOTYPE_ONLY`)**  
-**Branch Baseline:** Reconciles committed `origin/main` (`17af181`) and companion untracked workspace directories inspected read-only on 2026-12-15  
+**Branch Baseline:** Promoted and verified on `integration/phase1-core-remediation` (`fe1a2ce`, branched from Phase 0 `9b1d835` off `origin/main` `17af181`)  
 
-> **Scope & Verification Notice:** This document describes the software architecture observed directly in workspace source files, migrations, and configuration templates. Hardware sensor acquisition, clinical validation, and multi-node high-availability clustering are explicitly out of scope for the Minor Project. Live execution against PostgreSQL (`:5434` / `:5435`) and full-stack service runtime were **not** exercised during this Phase 0 audit and are classified honestly as **UNVERIFIED** in the runtime column unless established by prior historical artifacts outside Phase 0.
+> **Scope & Verification Notice:** This document describes the software architecture observed and verified across Phases 0–1. Hardware sensor acquisition, clinical validation, and multi-node high-availability clustering remain out of scope for the Minor Project. Live execution against isolated PostgreSQL 19 (`V1`–`V14`) and single-host 5-tier CUDA E2E runtime was verified in Phase 1 (`P1-C` CI `49801231143` and `P1-D` with `ScienceDB 19070` Subject 32), while Keycloak `:8180` BFF OIDC live integration and interactive Chrome DevTools browser attachment (`DevToolsActivePort` inactive) remain deferred/unassessed conditions.
 
 ---
 
 ## 1. Repository & Workspace Baseline Reconciliation
 
-A central finding of Phase 0 is the divergence between what is committed on `origin/main` (`17af181`) / `p2/p2-final-closure-readiness` (`20f4fdb`) and what exists on disk as untracked or locally modified content in the development workspace:
+In Phase 1 (`P1-A` commit `99e8759`), the companion workspace directories that were previously untracked in the primary checkout (`frontend/`, `src/somnisense_advanced/`, `tests/`, `simulator/`, `simulator_service/`, `infra/`, `docker-compose.yml`, `pyproject.toml`, `uv.lock`, and selected reconciled docs) were explicitly promoted into a single self-contained branch (`integration/phase1-core-remediation`), while keeping the primary checkout (`p2/p2-final-closure-readiness` @ `20f4fdb`) and `origin/main` (`17af181`) untouched:
 
-| Directory / File Group | Git State in Primary Checkout | Committed on `origin/main`? | Role in Software Prototype |
+| Directory / File Group | Git State on `integration/phase1-core-remediation` | Present on `origin/main` (`17af181`)? | Role in Software Prototype |
 |---|---|---|---|
-| `backend/` | Tracked (`153` files) | Yes | Spring Boot `4.2.0` (Java `25`) API gateway, OIDC/local security chains, JPA entities, `V1`–`V14` Flyway SQL, durable queue & GPU lease orchestration, Maven test suites |
-| `inference_service/` | Tracked (`19` files) | Yes | FastAPI internal ML service (`:8090`, `--workers 1`), CUDA/CPU PyTorch `2.11.0`, SQE wrapper, bundle SHA-256 verifier, hysteresis postprocessing |
+| `backend/` | Tracked (`155` files incl. `P1ContractRemediation*`) | Partial (`153` files) | Spring Boot `4.2.0` (Java `25`) API gateway, OIDC/local security chains, JPA entities, `V1`–`V14` Flyway SQL, durable queue & GPU lease orchestration, Maven test suites |
+| `inference_service/` | Tracked (`19` files, `P1-B` `MESA` hold guard) | Yes (`19` files) | FastAPI internal ML service (`:8090`, `--workers 1`), CUDA/CPU PyTorch `2.11.0`, SQE wrapper, bundle SHA-256 verifier, hysteresis postprocessing |
 | `.github/` | Tracked (`9` files) | Yes | GitHub Actions clean-runner CI verification workflows (`p2-qf-verification.yml`, `p2-qe-verification.yml`, P0/P1/P2 stage workflows) |
-| `docs/` (core subset) | Tracked (`38` files on `origin/main` `17af181`; `37` on `20f4fdb`; `163` untracked) | Partial | Committed root architecture, engineering runbooks, P0/P1/P2 QA reports (incl. `P2_MAINLINE_INTEGRATION_AND_README_MODERNIZATION_REPORT.md` on `origin/main`); 163 phase/milestone research & frontend docs remain untracked locally |
-| `.env.example`, `.gitignore`, `.python-version`, `pyproject.toml`, `uv.lock`, `README.md` | Tracked (`README.md`, `pyproject.toml`, `uv.lock` modified locally) | Yes (committed revisions) | Portable template, Python root manifest, lockfile (`README.md` modernized cleanly on `origin/main`) |
-| `docs/planning/{ANTIGRAVITY_EXECUTION_HANDOFF,PHASE_1_ROADMAP_AND_ACCEPTANCE_GATES}.md`, `docs/research/DATASET_ACCESS_AND_PROVENANCE_REGISTER.md` | Modified tracked (`M`) locally | Partial (older committed revisions) | Local working-tree updates shifting primary multimodal focus to `ScienceDB 19070 V5` and placing `MESA Sleep` and `PSG-Audio V3` on `DEFERRED_OPTIONAL` hold |
-| `frontend/` | Untracked (`175` files) | **No** | React `19.3.1` + TypeScript `6.0.3` + Vite `8.4.1` SPA (`src/` 164 files + configs/Vitest suites) |
-| `src/somnisense_advanced/` | Untracked (`25` files) | **No** | Editable Python DSP/model package imported directly by `inference_service` (`data/readers`, `preprocessing`, `features`, `models`, `evaluation`) |
-| `tests/` | Untracked (`17` files) | **No** | Offline Python unit/research tests for `src/somnisense_advanced/` and simulator integration |
-| `simulator/` | Untracked (`12` files) | **No** | `somnisense_sim` read-only PCM16 WAV & CSV streaming parsers, monotonic clock, deterministic `PlaybackEngine` |
-| `simulator_service/` | Untracked (`11` files) | **No** | FastAPI internal virtual simulator service (`:8091`) with volatile in-memory `VolatilePlaybackRegistry` |
-| `infra/` | Untracked (`5` files) | **No** | PostgreSQL role initialization SQL (`01_init_roles.sh`), offline `system_admin` bootstrap scripts, Keycloak `realm-somnisense-research.json` & bootstrap script |
-| `docker-compose.yml` | Untracked (`1` file) | **No** | Infrastructure-only Compose (`postgres:19.0-alpine3.23` on `:5434` + opt-in `oidc-test` `postgres:18` & `keycloak:26.8.2` on `:8180`) |
-| `.env`, `.venv/`, `node_modules/`, `data/`, `.pytest_cache/`, `%TEMP%` | Git-ignored | No | Host runtime configuration, virtual environments, JS dependencies, and empty local `data/` scratch storage |
-| `<SOMNISENSE_RUNTIME_BUNDLES_ROOT>/P6B_Hardened6B_DualPath_PlattCal_v1` | External data root | No | Verified read-only offline (`27/27` artifacts, `0` SHA-256 mismatches, matching `V6` commitment SHA-256); excluded from Git repository |
-
-> **Collapsed vs File-Level Status:** `git status --short` in the primary checkout displays `150` entries (`6` `M` tracked + `144` collapsed `??` directory/file lines), expanding to `411` individual untracked files via `git status --short -uall`. Untracked workspace directories must be explicitly promoted by Project Lead decision before `main` contains a self-contained single-checkout application stack.
+| `docs/` | Promoted core subset + Phase 0/1 architecture & QA reports | Partial (`38` files) | Architecture baselines, API catalog, engineering runbooks, P0/P1/P2 & Phase 1 QA reports |
+| `.env.example`, `.gitignore`, `.python-version`, `pyproject.toml`, `uv.lock`, `README.md` | Tracked (`P1-A` synchronized `pyproject.toml` & `uv.lock`) | Yes (older revisions) | Portable template, Python root manifest, lockfile |
+| `frontend/` | Tracked (`175` files, promoted `P1-A`, hardened `P1-B`) | **No** | React `19.3.1` + TypeScript `6.0.3` + Vite `8.4.1` SPA (`src/` + `18` Vitest suites) |
+| `src/somnisense_advanced/` | Tracked (`25` files, promoted `P1-A`) | **No** | Editable Python DSP/model package imported directly by `inference_service` (`data/readers`, `preprocessing`, `features`, `models`, `evaluation`) |
+| `tests/` | Tracked (`17` files, promoted `P1-A`) | **No** | Offline Python unit/research tests (`207/207` pass) |
+| `simulator/` | Tracked (`12` files, promoted `P1-A`) | **No** | `somnisense_sim` read-only PCM16 WAV & CSV streaming parsers, monotonic clock, deterministic `PlaybackEngine` |
+| `simulator_service/` | Tracked (`11` files, promoted `P1-A`, hardened `P1-B`) | **No** | FastAPI internal virtual simulator service (`:8091`, `--factory --workers 1`) with volatile in-memory `VolatilePlaybackRegistry` |
+| `infra/` | Tracked (`5` files, bootstrap scripts hardened `P1-A`) | **No** | PostgreSQL role initialization SQL (`01_init_roles.sh`), offline `system_admin` bootstrap scripts, Keycloak `realm-somnisense-research.json` & bootstrap script |
+| `docker-compose.yml` | Tracked (`1` file, promoted `P1-A`) | **No** | Infrastructure-only Compose (`postgres:19.0-alpine3.23` on `:5434` + opt-in `oidc-test` `postgres:18` & `keycloak:26.8.2` on `:8180`) |
+| `.env`, `.venv/`, `node_modules/`, `data/`, `.pytest_cache/`, `%TEMP%` | Git-ignored | No | Host runtime configuration, virtual environments, JS dependencies, and ephemeral local storage |
+| `<SOMNISENSE_RUNTIME_BUNDLES_ROOT>/P6B_Hardened6B_DualPath_PlattCal_v1` | External data root | No | Verified read-only (`bundle_manifest.json` + `27` artifacts, zero checksum drift); excluded from Git repository |
 
 ---
 
 ## 2. Capability & Component Architecture Matrix
 
-| # | Component | Source-Code Status | Runtime Verification Status (Phase 0) | Key Verified Modules & Boundaries |
+| # | Component | Source-Code Status | Runtime Verification Status (Phase 1) | Key Verified Modules & Boundaries |
 |---|---|---|---|---|
-| 1 | **Spring Boot Gateway & Orchestrator** | **IMPLEMENTED** | **UNVERIFIED** *(not launched in Phase 0; `clean test-compile` passes; prior CI on `backend/`)* | `SessionController`, `SimulatorController`, `PatientController`, `PatientPortalController`, `GovernanceAdminController`, `RegistryAndAuditController`, `AuthController`, `LocalDevAuthController`, `DurableInferenceQueueService`, `InferenceOrchestrationService`, `SimulatorOrchestrationService` |
-| 2 | **PostgreSQL 19 Schema & `V1`–`V14` RLS** | **IMPLEMENTED** | **UNVERIFIED** *(live `:5434`/`:5435` untouched per Phase 0 freeze)* | [`V1`–`V14` migrations (`V14__durable_retry_scheduling.sql`)](../../backend/src/main/resources/db/migration/V14__durable_retry_scheduling.sql): `23` tables (`V1` 9, `V10` 8, `V11` 4, `V13` 2), `23` tables with `FORCE ROW LEVEL SECURITY` (`V12` 21 + `V13` 2), `V14` `next_attempt_at` retry scheduling |
-| 3 | **React Researcher & Patient SPA** | **IMPLEMENTED** *(untracked locally)* | **UNVERIFIED** *(untracked; dev proxy & API client verified in source)* | `frontend/src/app/routes.tsx`, `frontend/src/config/navigation.ts`, `frontend/src/lib/api/client.ts`, `frontend/src/lib/auth/authAdapter.ts`, `frontend/src/types/api/index.ts`, `18` test files + `setup.ts` |
-| 4 | **FastAPI Inference Service (`:8090`)** | **IMPLEMENTED** *(requires untracked `src/`)* | **UNVERIFIED** *(depends on external bundle + untracked `somnisense_advanced`)* | [`inference_service/somnisense_inference/main.py`](../../inference_service/somnisense_inference/main.py), `schemas.py`, `bundle.py`, `gpu_admission.py`, `inference_engine.py`, `quality_audit.py` (`--workers 1`) |
-| 5 | **FastAPI Virtual Simulator (`:8091`) & Core** | **IMPLEMENTED** *(untracked locally)* | **UNVERIFIED** | `simulator_service/somnisense_sim_service/{main,schemas,registry,security,config}.py`; `simulator/somnisense_sim/{wav_source,csv_source,playback,playback_adapter,clock,integrity,provenance}.py` |
-| 6 | **`src/somnisense_advanced` Research Package** | **IMPLEMENTED** *(untracked locally)* | **UNVERIFIED** | Readers (`apsaa.py`, `sciencedb19070.py`), `audio_sync.py`, `preprocessing/`, `features/`, `models/` (`multimodal_fusion_phase6a.py`, `calibration_phase6b.py`), `evaluation/` |
-| 7 | **AI Model & Qualified P6B Runtime Bundle** | **PARTIALLY IMPLEMENTED** *(verified externally; absent from repo `./data/`)* | **UNVERIFIED** *(live GPU inference unrun in Phase 0; `maxAttempts=1` retry flag gated)* | `P6B_Hardened6B_DualPath_PlattCal_v1` (`v1.0.0`, `27/27` SHA-256 verified at external `<SOMNISENSE_RUNTIME_BUNDLES_ROOT>`, matches `V6` digest `8c4b0169...`) |
-| 8 | **Causal Preprocessing & SQE (`v1.0.1`)** | **IMPLEMENTED** *(Java/inference wrapper tracked; core in untracked `src/`)* | **UNVERIFIED** | `StreamValidator.java`, `quality_audit.py`, `audio_quality_phase6b.py`, `phase6b_qc_24_v1` (24 causal trailing QC indicators across 1s/30s/60s/120s), `R6`/`R7` profiles |
-| 9 | **Local Filesystem Artifact Storage** | **IMPLEMENTED** | **UNVERIFIED** *(live storage unchanged; `UNSANITIZED`/contract tests exist in `backend`)* | [`LocalFilesystemBlobStorageAdapter.java`](../../backend/src/main/java/com/somnisense/advanced/storage/LocalFilesystemBlobStorageAdapter.java) (`.staging/`, `attempts/`, immutable `/published/`, SHA-256, path-containment & symlink rejection) |
-| 10 | **Auth, Authorization, OIDC BFF & RLS** | **IMPLEMENTED** | **UNVERIFIED** *(local-dev JWT + BFF CSRF/OIDC implemented; Keycloak requires external `:8180`)* | [`SecurityConfig.java`](../../backend/src/main/java/com/somnisense/advanced/security/SecurityConfig.java), [`TenantContextJpaTransactionManager.java`](../../backend/src/main/java/com/somnisense/advanced/security/TenantContextJpaTransactionManager.java), [`AccountLifecycleFilter.java`](../../backend/src/main/java/com/somnisense/advanced/security/AccountLifecycleFilter.java), [`DatabaseStartupSafetyValidator.java`](../../backend/src/main/java/com/somnisense/advanced/config/DatabaseStartupSafetyValidator.java) |
+| 1 | **Spring Boot Gateway & Orchestrator** | **IMPLEMENTED** | **VERIFIED (`P1-C` CI `49801231143` + `P1-D` live `:8081`)** | `SessionController`, `SimulatorController`, `PatientController`, `PatientPortalController`, `GovernanceAdminController`, `RegistryAndAuditController`, `AuthController`, `LocalDevAuthController`, `DurableInferenceQueueService`, `InferenceOrchestrationService`, `SimulatorOrchestrationService` |
+| 2 | **PostgreSQL 19 Schema & `V1`–`V14` RLS** | **IMPLEMENTED** | **VERIFIED (`P1-C` PG19 + `P1-D` disposable `:53074`; `:5434` canonical untouched)** | [`V1`–`V14` migrations (`V14__durable_retry_scheduling.sql`)](../../backend/src/main/resources/db/migration/V14__durable_retry_scheduling.sql): `23` tables, `23` tables with `FORCE ROW LEVEL SECURITY`, `V14` `next_attempt_at` schema |
+| 3 | **React Researcher & Patient SPA** | **IMPLEMENTED** *(promoted `P1-A`)* | **VERIFIED IN VITEST & PROXY (`18/18` Vitest/`98/98`, Vite `:5173 -> :8081`; Chrome DevTools DOM unassessed)** | `frontend/src/app/routes.tsx`, `frontend/src/config/navigation.ts`, `frontend/src/lib/api/client.ts`, `frontend/src/lib/auth/authAdapter.ts`, `frontend/src/types/api/index.ts`, `ReviewerAssignmentsCard.tsx`, `18` test files |
+| 4 | **FastAPI Inference Service (`:8090`)** | **IMPLEMENTED** | **VERIFIED (`25/25` pytest + `P1-D` RTX 5050 live CUDA run)** | [`inference_service/somnisense_inference/main.py`](../../inference_service/somnisense_inference/main.py), `schemas.py`, `bundle.py`, `gpu_admission.py`, `inference_engine.py`, `quality_audit.py` (`--workers 1`) |
+| 5 | **FastAPI Virtual Simulator (`:8091`) & Core** | **IMPLEMENTED** *(promoted `P1-A`)* | **VERIFIED (`13/13` pytest + `P1-D` live playback/window)** | `simulator_service/somnisense_sim_service/{main,schemas,registry,security,config}.py`; `simulator/somnisense_sim/{wav_source,csv_source,playback,playback_adapter,clock,integrity,provenance}.py` |
+| 6 | **`src/somnisense_advanced` Research Package** | **IMPLEMENTED** *(promoted `P1-A`)* | **VERIFIED (`207/207` pytest + `P1-D` SQE/inference)** | Readers (`apsaa.py`, `sciencedb19070.py`), `audio_sync.py`, `preprocessing/`, `features/`, `models/` (`multimodal_fusion_phase6a.py`, `calibration_phase6b.py`), `evaluation/` |
+| 7 | **AI Model & Qualified P6B Runtime Bundle** | **IMPLEMENTED** *(external read-only data root)* | **VERIFIED (`27/27` artifacts + `P1-D` live `.npz` SHA-256 match)** | `P6B_Hardened6B_DualPath_PlattCal_v1` (`v1.0.0`, matches `V6` digest `8c4b0169...`; `maxAttempts=1` runtime retries disabled) |
+| 8 | **Causal Preprocessing & SQE (`v1.0.1`)** | **IMPLEMENTED** | **VERIFIED (`P1-D` Subject 32 QC audit `99.9367%`)** | `StreamValidator.java`, `quality_audit.py`, `audio_quality_phase6b.py`, `phase6b_qc_24_v1`, `R6`/`R7` profiles |
+| 9 | **Local Filesystem Artifact Storage** | **IMPLEMENTED** | **VERIFIED ON UBUNTU CI (`49801231143`) & `P1-D` (`P0-02` NTFS lock tracked)** | [`LocalFilesystemBlobStorageAdapter.java`](../../backend/src/main/java/com/somnisense/advanced/storage/LocalFilesystemBlobStorageAdapter.java) (`.staging/`, `attempts/`, immutable `/published/`, SHA-256, path-containment & symlink rejection) |
+| 10 | **Auth, Authorization, OIDC BFF & RLS** | **IMPLEMENTED** | **VERIFIED FOR LOCAL-DEV & RLS (`P1-C`/`P1-D`; live Keycloak `:8180` deferred)** | [`SecurityConfig.java`](../../backend/src/main/java/com/somnisense/advanced/security/SecurityConfig.java), [`TenantContextJpaTransactionManager.java`](../../backend/src/main/java/com/somnisense/advanced/security/TenantContextJpaTransactionManager.java), [`AccountLifecycleFilter.java`](../../backend/src/main/java/com/somnisense/advanced/security/AccountLifecycleFilter.java), [`DatabaseStartupSafetyValidator.java`](../../backend/src/main/java/com/somnisense/advanced/config/DatabaseStartupSafetyValidator.java) |
 | 11 | **Containerized Multi-Service Compose / Dockerfiles** | **PARTIALLY IMPLEMENTED** *(infrastructure-only Compose)* | **NOT IMPLEMENTED** *(no app service Dockerfiles exist)* | `docker-compose.yml` provisions PG19 & opt-in Keycloak only; backend, frontend, inference, and simulator run as host processes |
 | 12 | **Runtime Cohort Hold (`MESA` Policy Enforcement)** | **IMPLEMENTED (`C-02`)** | **VERIFIED (`P1-B` & `P1-D`)** | `PatientRegistryService`, `SessionService`, `InferenceOrchestrationService`, `DurableInferenceQueueService`, `inference_engine.py`, & frontend dialogs block new `MESA` writes/QC/inference (`COHORT_ON_HOLD`) while preserving historical `MESA` reads |
 | 13 | **Frozen SOMNISENSE Basic Integration** | **NOT IMPLEMENTED** *(isolated by design)* | Verified absent (`0` Basic bundles/code in workspace) | Zero Basic weights or code present (`phase7_model_c` referenced strictly in prohibition comments & docs) |
@@ -74,15 +71,15 @@ A central finding of Phase 0 is the divergence between what is committed on `ori
 
 ```mermaid
 flowchart TB
-    subgraph Workspace_Untracked ["Local Companion Workspace (Untracked on main)"]
+    subgraph Promoted_Phase1 ["Promoted Modules (integration/phase1-core-remediation)"]
         SPA["React 19 + Vite SPA\n(frontend/ :5173 dev proxy)"]
-        SIMSVC["FastAPI Simulator Service\n(simulator_service/ :8091)"]
+        SIMSVC["FastAPI Simulator Service\n(simulator_service/ :8091 | --workers 1)"]
         SIMCORE["Simulator Playback Core\n(simulator/somnisense_sim/)"]
         PYPKG["Editable Research DSP/ML Package\n(src/somnisense_advanced/)"]
         COMPOSE["Infrastructure Compose + Init Scripts\n(docker-compose.yml & infra/)"]
     end
 
-    subgraph Committed_Main ["Committed Git Baseline (main @ 17af181)"]
+    subgraph Core_Services ["Core Gateway & Inference Modules"]
         GW["Spring Boot 4.2.0 API & BFF Gateway\n(backend/ :8081 local | :8080 prod)"]
         INF["FastAPI Inference Service\n(inference_service/ :8090 | --workers 1)"]
     end
