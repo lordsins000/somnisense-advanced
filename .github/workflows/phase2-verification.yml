@@ -5,10 +5,12 @@ on:
   push:
     branches:
       - 'phase2/**'
+      - 'p3/**'
   pull_request:
     branches:
       - main
       - 'integration/**'
+      - 'phase2/**'
 
 permissions:
   contents: read
