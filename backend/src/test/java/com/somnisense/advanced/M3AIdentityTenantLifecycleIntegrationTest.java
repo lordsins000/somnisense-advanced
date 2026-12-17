@@ -22,6 +22,8 @@ import com.somnisense.advanced.repository.TenantMembershipRepository;
 import com.somnisense.advanced.repository.TenantPatientLinkRepository;
 import com.somnisense.advanced.repository.TenantRepository;
 import com.somnisense.advanced.repository.UserRepository;
+import com.somnisense.advanced.security.DbContextHolder;
+import com.somnisense.advanced.security.DbExecutionContext;
 import com.somnisense.advanced.security.LocalJwtService;
 import com.somnisense.advanced.service.AuditService;
 import com.somnisense.advanced.service.IdentityLifecycleService;
@@ -120,6 +122,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
     @Autowired AuditLogRepository auditLogRepository;
     @Autowired AuditService auditService;
     @Autowired AppProperties appProperties;
+    @Autowired org.springframework.transaction.PlatformTransactionManager txManager;
 
     private String mintToken(String subject, String... roles) throws Exception {
         StringBuilder rolesJson = new StringBuilder("[");
@@ -159,25 +162,44 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                 .andExpect(jsonPath("$[0].tenantSlug").value(IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_SLUG));
     }
 
+    private <T> T inAdminRlsContext(java.util.function.Supplier<T> action) {
+        return DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "m3a-rls-verifier",
+                        java.util.Set.of("ROLE_system_admin"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> action.get())
+        );
+    }
+
+    private UserEntity findLocalDevUser(String subject) {
+        return inAdminRlsContext(() -> userRepository.findByOidcIssuerAndOidcSubject(
+                IdentityLifecycleService.LOCAL_DEV_ISSUER, subject).orElseThrow());
+    }
+
     @Test
     void lifecycleFilterLocalJitMultiRoleAndGovernanceRulesWorkEndToEnd() throws Exception {
         String adminJwt = mintToken("m3a_sole_admin", "system_admin");
         String dualJwt = mintToken("m3a_dual_user", "researcher_analyst", "clinician_reviewer");
         String resJwt = mintToken("m3a_res_1", "researcher_analyst");
 
-        UserEntity adminUser = userRepository.findByOidcIssuerAndOidcSubject(
-                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_sole_admin").orElseThrow();
-        UserEntity dualUser = userRepository.findByOidcIssuerAndOidcSubject(
-                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_dual_user").orElseThrow();
+        UserEntity adminUser = findLocalDevUser("m3a_sole_admin");
+        UserEntity dualUser = findLocalDevUser("m3a_dual_user");
 
         // Dual roles within same tenant preserved via UNIQUE(tenant_id, user_id, tenant_role)
-        var dualMemberships = membershipRepository.findAllByUser_UserIdOrderByCreatedAtAsc(dualUser.getUserId());
+        var dualMemberships = inAdminRlsContext(
+                () -> membershipRepository.findAllByUser_UserIdOrderByCreatedAtAsc(dualUser.getUserId()));
         assertThat(dualMemberships).extracting(m -> m.getTenantRole().name())
                 .containsExactlyInAnyOrder("researcher_analyst", "clinician_reviewer");
 
         // Pre-create a PENDING_ACTIVATION user cleanly and verify fail-closed AccountLifecycleFilter
-        UserEntity pendingUser = userRepository.save(new UserEntity(
-                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_pending_user", "Pending User", DomainEnums.AccountStatus.PENDING_ACTIVATION));
+        UserEntity pendingUser = inAdminRlsContext(() -> userRepository.save(new UserEntity(
+                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_pending_user", "Pending User", DomainEnums.AccountStatus.PENDING_ACTIVATION)));
         String pendingJwt = localJwtService.mintToken("m3a_pending_user", List.of("researcher_analyst"), 600);
 
         mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + pendingJwt))
@@ -231,7 +253,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("ACCOUNT_SUSPENDED"));
 
         // Ensure only m3a_sole_admin is active admin initially (suspend any admin from earlier tests in same context)
-        for (UserEntity u : userRepository.findAllByOrderByCreatedAtDesc()) {
+        for (UserEntity u : inAdminRlsContext(() -> userRepository.findAllByOrderByCreatedAtDesc())) {
             if (!u.getUserId().equals(adminUser.getUserId())
                     && u.getAccountStatus() == DomainEnums.AccountStatus.ACTIVE
                     && u.getOidcSubject().contains("admin")) {
@@ -259,8 +281,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
 
         // Grant second admin, verify SELF_SUSPENSION_FORBIDDEN (when 2 admins exist), then revoke second admin cleanly
         String admin2Jwt = mintToken("m3a_second_admin", "researcher_analyst");
-        UserEntity admin2 = userRepository.findByOidcIssuerAndOidcSubject(
-                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_second_admin").orElseThrow();
+        UserEntity admin2 = findLocalDevUser("m3a_second_admin");
         mockMvc.perform(put("/api/v1/admin/users/" + admin2.getUserId() + "/platform-roles/system_admin")
                         .header("Authorization", "Bearer " + adminJwt))
                 .andExpect(status().isOk())
@@ -276,7 +297,8 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                 .andExpect(status().isOk());
 
         // Audit logs recorded lifecycle governance actions
-        assertThat(auditLogRepository.findAll().stream().anyMatch(a -> "ADMIN_USER_STATUS_ACTIVE".equals(a.getActionType()))).isTrue();
+        assertThat(inAdminRlsContext(() -> auditLogRepository.findAll()).stream()
+                .anyMatch(a -> "ADMIN_USER_STATUS_ACTIVE".equals(a.getActionType()))).isTrue();
     }
 
     @Test
@@ -288,9 +310,9 @@ class M3AIdentityTenantLifecycleIntegrationTest {
         String cliBJwt = mintToken("m3a_cli_b", "clinician_reviewer");
         String portalPatientJwt = mintToken("m3a_portal_patient", "patient");
 
-        UserEntity resB = userRepository.findByOidcIssuerAndOidcSubject(IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_sess_res_b").orElseThrow();
-        UserEntity cliB = userRepository.findByOidcIssuerAndOidcSubject(IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_cli_b").orElseThrow();
-        UserEntity portalUser = userRepository.findByOidcIssuerAndOidcSubject(IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_portal_patient").orElseThrow();
+        UserEntity resB = findLocalDevUser("m3a_sess_res_b");
+        UserEntity cliB = findLocalDevUser("m3a_cli_b");
+        UserEntity portalUser = findLocalDevUser("m3a_portal_patient");
 
         // Create second tenant B and grant resB & cliB memberships in tenant B
         MvcResult tenantRes = mockMvc.perform(post("/api/v1/admin/tenants")
@@ -327,9 +349,9 @@ class M3AIdentityTenantLifecycleIntegrationTest {
         UUID synPatientId = UUID.fromString(synJson.get("patientId").asText());
 
         // Verify additive mapping tables populated cleanly
-        assertThat(sessionTenantMapRepository.findById(synSessionId)).isPresent();
-        assertThat(sessionOwnerUserMapRepository.findById(synSessionId)).isPresent();
-        assertThat(tenantPatientLinkRepository.findByPatient_PatientId(synPatientId)).isPresent();
+        assertThat(inAdminRlsContext(() -> sessionTenantMapRepository.findById(synSessionId))).isPresent();
+        assertThat(inAdminRlsContext(() -> sessionOwnerUserMapRepository.findById(synSessionId))).isPresent();
+        assertThat(inAdminRlsContext(() -> tenantPatientLinkRepository.findByPatient_PatientId(synPatientId))).isPresent();
 
         // Cross-tenant pseudonym collision returns 409 PATIENT_PSEUDONYM_UNAVAILABLE (not 500)
         mockMvc.perform(post("/api/v1/sessions")
@@ -360,6 +382,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
         // cliA (default tenant only) cannot be assigned to Tenant B session
         mockMvc.perform(put("/api/v1/sessions/" + bSessionId + "/assignments")
                         .header("Authorization", "Bearer " + resBJwt)
+                        .header("X-Tenant-ID", tenantBId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reviewerSubject\":\"m3a_cli_a\"}"))
                 .andExpect(status().isBadRequest())
@@ -368,6 +391,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
         // Non-existent or researcher-only subject cannot be assigned
         mockMvc.perform(put("/api/v1/sessions/" + bSessionId + "/assignments")
                         .header("Authorization", "Bearer " + resBJwt)
+                        .header("X-Tenant-ID", tenantBId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reviewerSubject\":\"unknown_reviewer_xyz\"}"))
                 .andExpect(status().isBadRequest())
@@ -376,6 +400,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
         // cliB (active clinician_reviewer in Tenant B) succeeds
         mockMvc.perform(put("/api/v1/sessions/" + bSessionId + "/assignments")
                         .header("Authorization", "Bearer " + resBJwt)
+                        .header("X-Tenant-ID", tenantBId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reviewerSubject\":\"m3a_cli_b\"}"))
                 .andExpect(status().isOk())
@@ -412,8 +437,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
     void remediatedSecurityGuardsEnforceFailClosedTenantAdminAndAuditRules() throws Exception {
         String rootAdminJwt = mintToken("m3a_rem_root_admin", "system_admin");
         String ephemeralAdminJwt = mintToken("m3a_rem_temp_admin", "system_admin");
-        UserEntity ephemeralAdmin = userRepository.findByOidcIssuerAndOidcSubject(
-                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_rem_temp_admin").orElseThrow();
+        UserEntity ephemeralAdmin = findLocalDevUser("m3a_rem_temp_admin");
 
         // 1. Revoke ephemeral admin's DB platform role while its JWT remains unexpired
         mockMvc.perform(delete("/api/v1/admin/users/" + ephemeralAdmin.getUserId() + "/platform-roles/system_admin")
@@ -430,7 +454,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                         .header("Authorization", "Bearer " + ephemeralAdminJwt))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("ADMIN_ROLE_REQUIRED"));
-        assertThat(auditLogRepository.findAll().stream()
+        assertThat(inAdminRlsContext(() -> auditLogRepository.findAll()).stream()
                 .anyMatch(a -> "m3a_rem_temp_admin".equals(a.getActorSubject())
                         && "ADMIN_GOVERNANCE_ACCESS".equals(a.getActionType())
                         && a.getOutcome() == DomainEnums.AuditOutcome.DENY))
@@ -438,8 +462,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
 
         // 2. Researcher whose default_research_tenant membership was revoked cannot omit X-Tenant-ID on POST /sessions
         String resJwt = mintToken("m3a_rem_no_default_res", "researcher_analyst");
-        UserEntity resUser = userRepository.findByOidcIssuerAndOidcSubject(
-                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_rem_no_default_res").orElseThrow();
+        UserEntity resUser = findLocalDevUser("m3a_rem_no_default_res");
         mockMvc.perform(delete("/api/v1/admin/tenants/" + IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID
                         + "/memberships/" + resUser.getUserId() + "/researcher_analyst")
                         .header("Authorization", "Bearer " + rootAdminJwt))
@@ -454,7 +477,7 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                                 """))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("TENANT_MEMBERSHIP_REQUIRED"));
-        assertThat(auditLogRepository.findAll().stream()
+        assertThat(inAdminRlsContext(() -> auditLogRepository.findAll()).stream()
                 .anyMatch(a -> "m3a_rem_no_default_res".equals(a.getActorSubject())
                         && "SESSION_CREATE".equals(a.getActionType())
                         && a.getOutcome() == DomainEnums.AuditOutcome.DENY))
@@ -528,15 +551,14 @@ class M3AIdentityTenantLifecycleIntegrationTest {
     void concurrentMutualAdminSuspensionNeverLeavesZeroActiveAdmins() throws Exception {
         String adminAJwt = mintToken("m3a_race_admin_a", "system_admin");
         String adminBJwt = mintToken("m3a_race_admin_b", "system_admin");
-        UserEntity adminA = userRepository.findByOidcIssuerAndOidcSubject(
-                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_race_admin_a").orElseThrow();
-        UserEntity adminB = userRepository.findByOidcIssuerAndOidcSubject(
-                IdentityLifecycleService.LOCAL_DEV_ISSUER, "m3a_race_admin_b").orElseThrow();
+        UserEntity adminA = findLocalDevUser("m3a_race_admin_a");
+        UserEntity adminB = findLocalDevUser("m3a_race_admin_b");
 
-        for (UserEntity u : userRepository.findAllByOrderByCreatedAtDesc()) {
+        for (UserEntity u : inAdminRlsContext(() -> userRepository.findAllByOrderByCreatedAtDesc())) {
             if (!u.getUserId().equals(adminA.getUserId())
                     && !u.getUserId().equals(adminB.getUserId())
-                    && platformRoleRepository.isUserActiveWithRole(u.getUserId(), DomainEnums.PlatformRoleName.system_admin)) {
+                    && Boolean.TRUE.equals(inAdminRlsContext(() ->
+                            platformRoleRepository.isUserActiveWithRole(u.getUserId(), DomainEnums.PlatformRoleName.system_admin)))) {
                 mockMvc.perform(patch("/api/v1/admin/users/" + u.getUserId() + "/status")
                                 .header("Authorization", "Bearer " + adminAJwt)
                                 .contentType(MediaType.APPLICATION_JSON)
@@ -544,7 +566,8 @@ class M3AIdentityTenantLifecycleIntegrationTest {
                         .andExpect(status().isOk());
             }
         }
-        assertThat(platformRoleRepository.countActiveUsersWithRole(DomainEnums.PlatformRoleName.system_admin)).isEqualTo(2L);
+        assertThat(inAdminRlsContext(() ->
+                platformRoleRepository.countActiveUsersWithRole(DomainEnums.PlatformRoleName.system_admin))).isEqualTo(2L);
 
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch go = new CountDownLatch(1);
@@ -578,7 +601,8 @@ class M3AIdentityTenantLifecycleIntegrationTest {
             assertThat(okCount).isEqualTo(1L);
             assertThat(blockedCount).isEqualTo(1L);
         }
-        assertThat(platformRoleRepository.countActiveUsersWithRole(DomainEnums.PlatformRoleName.system_admin)).isEqualTo(1L);
+        assertThat(inAdminRlsContext(() ->
+                platformRoleRepository.countActiveUsersWithRole(DomainEnums.PlatformRoleName.system_admin))).isEqualTo(1L);
     }
 
     private static void assertSqlDenied(Statement st, String sql) {

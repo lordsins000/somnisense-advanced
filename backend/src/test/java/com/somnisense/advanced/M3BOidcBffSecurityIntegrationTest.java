@@ -20,10 +20,13 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.somnisense.advanced.config.AppProperties;
 import com.somnisense.advanced.config.OidcProperties;
+import com.somnisense.advanced.security.DbContextHolder;
+import com.somnisense.advanced.security.DbExecutionContext;
 import com.somnisense.advanced.security.JdbcOidcSessionRegistry;
 import com.somnisense.advanced.security.OidcBffConfiguration;
 import com.somnisense.advanced.security.SecurityConfig;
 import com.somnisense.advanced.service.AuditService;
+import com.somnisense.advanced.service.IdentityLifecycleService;
 import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.http.Cookie;
 import java.net.InetSocketAddress;
@@ -237,6 +240,15 @@ class M3BOidcBffSecurityIntegrationTest {
     @Autowired JdbcOidcSessionRegistry jdbcOidcSessionRegistry;
     @Autowired OidcBffConfiguration oidcBffConfiguration;
     @Autowired ObjectMapper objectMapper;
+    @Autowired org.springframework.transaction.PlatformTransactionManager txManager;
+
+    private <T> T inTxContext(DbExecutionContext ctx, java.util.function.Supplier<T> action) {
+        return DbContextHolder.runWithContext(
+                ctx,
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> action.get())
+        );
+    }
 
     @Test
     void fullOidcLoginFlowEnforcesPkceS256StateNonceIgnoresJwtRolesAndSupportsCsrfAndLogout() throws Exception {
@@ -294,23 +306,28 @@ class M3BOidcBffSecurityIntegrationTest {
         assertThat(authedCookie).isNotNull();
         // Session fixation: Spring Session cookie ID rotates on authentication
         assertThat(authedCookie.getValue()).isNotEqualTo(preCookie2.getValue());
-        // Verify persistent OIDC session correlation and SPRING_SESSION row in PostgreSQL
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM oidc_provider_sessions WHERE oidc_subject = ? AND oidc_session_id = ?",
-                Integer.class, "oidc-researcher-1", "sid-res-1"))
+        // Verify persistent OIDC session correlation and SPRING_SESSION row in PostgreSQL under D1 ROLE_bff_session_store
+        assertThat(inTxContext(
+                DbExecutionContext.bffSessionStore(),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM oidc_provider_sessions WHERE oidc_subject = ? AND oidc_session_id = ?",
+                        Integer.class, "oidc-researcher-1", "sid-res-1")))
                 .isEqualTo(1);
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM spring_session WHERE principal_name = ?",
-                Integer.class, "oidc-researcher-1"))
+        assertThat(inTxContext(
+                DbExecutionContext.bffSessionStore(),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM spring_session WHERE principal_name = ?",
+                        Integer.class, "oidc-researcher-1")))
                 .isEqualTo(1);
 
         // 3. Even though IdP JWT claimed roles=[system_admin, researcher_analyst], user starts PENDING_ACTIVATION with ZERO privileges
-        mockMvc.perform(get("/api/v1/auth/me").cookie(authedCookie))
+        MvcResult meRes = mockMvc.perform(get("/api/v1/auth/me").cookie(authedCookie))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.oidcSubject").value("oidc-researcher-1"))
                 .andExpect(jsonPath("$.accountStatus").value("PENDING_ACTIVATION"))
                 .andExpect(jsonPath("$.platformRoles").isEmpty())
-                .andExpect(jsonPath("$.tenantMemberships").isEmpty());
+                .andExpect(jsonPath("$.tenantMemberships").isEmpty())
+                .andReturn();
 
         mockMvc.perform(get("/api/v1/sessions").cookie(authedCookie))
                 .andExpect(status().isForbidden())
@@ -324,22 +341,21 @@ class M3BOidcBffSecurityIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(cookie().exists("XSRF-TOKEN"));
 
-        // 4. Activate user + grant ONLY researcher_analyst in PostgreSQL -> immediate next request reflects DB roles
+        // 4. Activate user + grant ONLY researcher_analyst in PostgreSQL via governance API -> immediate next request reflects DB roles
         String localAdminToken = obtainLocalToken("admin.m3b", List.of("system_admin"));
-        UUID userId = jdbcTemplate.queryForObject(
-                "SELECT user_id FROM users WHERE oidc_issuer = ? AND oidc_subject = ?",
-                UUID.class, issuerUri, "oidc-researcher-1");
+        UUID userId = UUID.fromString(objectMapper.readTree(meRes.getResponse().getContentAsString()).get("userId").asString());
         mockMvc.perform(patch("/api/v1/admin/users/" + userId + "/status")
                         .header("Authorization", "Bearer " + localAdminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountStatus\":\"ACTIVE\"}"))
                 .andExpect(status().isOk());
 
-        jdbcTemplate.update("""
-                INSERT INTO tenant_memberships (tenant_id, user_id, tenant_role, membership_status)
-                VALUES ('00000000-0000-4000-8000-000000000001', ?, 'researcher_analyst', 'ACTIVE')
-                ON CONFLICT DO NOTHING
-                """, userId);
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
+                        "/api/v1/admin/tenants/" + IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID + "/memberships")
+                        .header("Authorization", "Bearer " + localAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":\"" + userId + "\",\"tenantRole\":\"researcher_analyst\"}"))
+                .andExpect(status().isOk());
 
         mockMvc.perform(get("/api/v1/sessions").cookie(authedCookie))
                 .andExpect(status().isOk());
@@ -396,14 +412,20 @@ class M3BOidcBffSecurityIntegrationTest {
                         .content("{\"accountStatus\":\"SUSPENDED\"}"))
                 .andExpect(status().isOk());
 
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM oidc_provider_sessions WHERE principal_name = ?", Integer.class, "oidc-researcher-1"))
+        assertThat(inTxContext(
+                DbExecutionContext.bffSessionStore(),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM oidc_provider_sessions WHERE principal_name = ?", Integer.class, "oidc-researcher-1")))
                 .isZero();
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM spring_session WHERE principal_name = ?", Integer.class, "oidc-researcher-1"))
+        assertThat(inTxContext(
+                DbExecutionContext.bffSessionStore(),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM spring_session WHERE principal_name = ?", Integer.class, "oidc-researcher-1")))
                 .isZero();
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM oauth2_authorized_client WHERE principal_name = ?", Integer.class, "oidc-researcher-1"))
+        assertThat(inTxContext(
+                DbExecutionContext.bffSessionStore(),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM oauth2_authorized_client WHERE principal_name = ?", Integer.class, "oidc-researcher-1")))
                 .isZero();
 
         mockMvc.perform(get("/api/v1/sessions").cookie(authedCookie))
@@ -476,8 +498,11 @@ class M3BOidcBffSecurityIntegrationTest {
         String clientSess1 = UUID.randomUUID().toString();
         String clientSess2 = UUID.randomUUID().toString();
 
-        jdbcOidcSessionRegistry.saveSessionInformation(new OidcSessionInformation(clientSess1, Map.of(), s1User));
-        jdbcOidcSessionRegistry.saveSessionInformation(new OidcSessionInformation(clientSess2, Map.of(), s2User));
+        DbContextHolder.runWithContextVoid(DbExecutionContext.bffSessionStore(), () ->
+                new org.springframework.transaction.support.TransactionTemplate(txManager).executeWithoutResult(s -> {
+                    jdbcOidcSessionRegistry.saveSessionInformation(new OidcSessionInformation(clientSess1, Map.of(), s1User));
+                    jdbcOidcSessionRegistry.saveSessionInformation(new OidcSessionInformation(clientSess2, Map.of(), s2User));
+                }));
 
         JdbcOidcSessionRegistry freshRegistry = new JdbcOidcSessionRegistry(jdbcTemplate, objectMapper);
 
@@ -488,11 +513,15 @@ class M3BOidcBffSecurityIntegrationTest {
                         .param("logout_token", sidLogoutToken))
                 .andExpect(status().isOk());
 
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM oidc_provider_sessions WHERE client_session_id = ?", Integer.class, clientSess1))
+        assertThat(inTxContext(
+                DbExecutionContext.bffSessionStore(),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM oidc_provider_sessions WHERE client_session_id = ?", Integer.class, clientSess1)))
                 .isZero();
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM oidc_provider_sessions WHERE client_session_id = ?", Integer.class, clientSess2))
+        assertThat(inTxContext(
+                DbExecutionContext.bffSessionStore(),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM oidc_provider_sessions WHERE client_session_id = ?", Integer.class, clientSess2)))
                 .isEqualTo(1);
 
         // 2. sub-wide logout (no sid) invalidates remaining sid-beta session
@@ -502,8 +531,10 @@ class M3BOidcBffSecurityIntegrationTest {
                         .param("logout_token", subLogoutToken))
                 .andExpect(status().isOk());
 
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM oidc_provider_sessions WHERE oidc_subject = ?", Integer.class, "oidc-bcl-user"))
+        assertThat(inTxContext(
+                DbExecutionContext.bffSessionStore(),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM oidc_provider_sessions WHERE oidc_subject = ?", Integer.class, "oidc-bcl-user")))
                 .isZero();
 
         // 3. Back-channel logout token containing prohibited nonce must be rejected (400)
@@ -573,21 +604,42 @@ class M3BOidcBffSecurityIntegrationTest {
                 .hasMessageContaining("ABORTED");
 
         runBootstrapAsRole("somnisense_migrator", "test_mig_pwd", issuerUri, "oidc-first-admin-1", "YES_CONFIRMED");
-        Integer adminCount = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM platform_roles pr JOIN users u ON u.user_id = pr.user_id WHERE u.oidc_subject = ? AND pr.role_name = 'system_admin' AND u.account_status = 'ACTIVE'",
-                Integer.class,
-                "oidc-first-admin-1"
+        Integer adminCount = inTxContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "m3b-bootstrap-verifier",
+                        java.util.Set.of("ROLE_system_admin"),
+                        null,
+                        null
+                ),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM platform_roles pr JOIN users u ON u.user_id = pr.user_id WHERE u.oidc_subject = ? AND pr.role_name = 'system_admin' AND u.account_status = 'ACTIVE'",
+                        Integer.class,
+                        "oidc-first-admin-1"
+                )
         );
         assertThat(adminCount).isEqualTo(1);
-        Integer auditCount = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM audit_logs WHERE action_type = 'OFFLINE_FIRST_SYSTEM_ADMIN_BOOTSTRAP' AND outcome = 'ALLOW'",
-                Integer.class
+        Integer auditCount = inTxContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "m3b-bootstrap-verifier",
+                        java.util.Set.of("ROLE_system_admin"),
+                        null,
+                        null
+                ),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_logs WHERE action_type = 'OFFLINE_FIRST_SYSTEM_ADMIN_BOOTSTRAP' AND outcome = 'ALLOW'",
+                        Integer.class
+                )
         );
         assertThat(auditCount).isEqualTo(1);
 
         assertThatThrownBy(() -> runBootstrapAsRole("somnisense_migrator", "test_mig_pwd", issuerUri, "oidc-second-admin-2", "YES_CONFIRMED"))
                 .hasMessageContaining("ACTIVE platform system_admin already exists");
         assertThat(sql).contains("OFFLINE_FIRST_SYSTEM_ADMIN_BOOTSTRAP");
+        assertThat(sql).contains("set_config('somnisense.actor_roles', 'ROLE_system_admin', true)");
     }
 
     @Test
@@ -710,6 +762,8 @@ class M3BOidcBffSecurityIntegrationTest {
                             IF current_user = 'somnisense_app' THEN
                                 RAISE EXCEPTION 'SECURITY VIOLATION: First-admin bootstrap cannot run as runtime application role somnisense_app.';
                             END IF;
+                            PERFORM pg_catalog.set_config('somnisense.actor_subject', left(current_user || ':' || coalesce(nullif(v_operator, ''), 'offline_operator'), 160), true);
+                            PERFORM pg_catalog.set_config('somnisense.actor_roles', 'ROLE_system_admin', true);
                             IF v_confirm IS DISTINCT FROM 'YES_CONFIRMED' THEN
                                 RAISE EXCEPTION 'ABORTED: Operator must explicitly set confirm_exact_identity=YES_CONFIRMED.';
                             END IF;

@@ -11,6 +11,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.somnisense.advanced.domain.RecordingSessionEntity;
 import com.somnisense.advanced.repository.AuditLogRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
+import com.somnisense.advanced.security.DbContextHolder;
+import com.somnisense.advanced.security.DbExecutionContext;
+import com.somnisense.advanced.service.IdentityLifecycleService;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -109,10 +112,28 @@ class M1C3SimulatorIntegrationTest {
         }
     }
 
+    private static Path resolvePythonExecutable(Path repoRoot) {
+        String envOverride = System.getenv("SOMNISENSE_PYTHON_EXE");
+        if (envOverride != null && !envOverride.isBlank() && Files.isRegularFile(Path.of(envOverride.trim()))) {
+            return Path.of(envOverride.trim());
+        }
+        boolean isWindows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        for (String relDir : new String[]{"simulator_service", "inference_service", ""}) {
+            Path base = relDir.isEmpty() ? repoRoot.resolve(".venv") : repoRoot.resolve(relDir).resolve(".venv");
+            Path candidate = isWindows
+                    ? base.resolve("Scripts").resolve("python.exe")
+                    : base.resolve("bin").resolve("python");
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        return Path.of(isWindows ? "python" : "python3");
+    }
+
     private static Process startPythonSimulatorProcess(int port) throws IOException {
         Path backendDir = Path.of("").toAbsolutePath();
         Path repoRoot = backendDir.getParent();
-        Path pyExe = repoRoot.resolve("inference_service").resolve(".venv").resolve("Scripts").resolve("python.exe");
+        Path pyExe = resolvePythonExecutable(repoRoot);
         String pythonPath = repoRoot.resolve("simulator_service") + System.getProperty("path.separator") + repoRoot.resolve("simulator");
 
         ProcessBuilder pb = new ProcessBuilder(
@@ -122,6 +143,7 @@ class M1C3SimulatorIntegrationTest {
                 "--factory",
                 "--host", "127.0.0.1",
                 "--port", String.valueOf(port),
+                "--workers", "1",
                 "--no-access-log"
         );
         pb.directory(repoRoot.toFile());
@@ -132,6 +154,7 @@ class M1C3SimulatorIntegrationTest {
         pb.environment().put("SOMNISENSE_SIMULATOR_SERVICE_TOKEN", TEST_SIM_TOKEN);
         pb.environment().put("SOMNISENSE_ALLOW_SYMLINKS", "false");
         pb.redirectErrorStream(true);
+        pb.redirectOutput(ProcessBuilder.Redirect.appendTo(tempStorageRoot.resolve("sim-c3.log").toFile()));
         return pb.start();
     }
 
@@ -185,6 +208,9 @@ class M1C3SimulatorIntegrationTest {
 
     @Autowired
     AuditLogRepository auditLogRepository;
+
+    @Autowired
+    org.springframework.transaction.PlatformTransactionManager txManager;
 
     @Test
     void endToEndFinalizationAndRealCrossServiceSimulatorPlaybackLifecycle() throws Exception {
@@ -323,7 +349,18 @@ class M1C3SimulatorIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("PLAYBACK_INSTANCE_NOT_FOUND"));
 
         // Verify audit trail recorded finalization + playback events
-        var audits = auditLogRepository.findAllByOrderByOccurredAtDesc(PageRequest.of(0, 100));
+        var audits = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "m1c3-audit-verifier",
+                        java.util.Set.of("ROLE_system_admin"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> auditLogRepository.findAllByOrderByOccurredAtDesc(PageRequest.of(0, 100)))
+        );
         assertThat(audits.stream().map(a -> a.getActionType()))
                 .contains("SESSION_FINALIZE", "SESSION_FINALIZE_REPLAY", "SIMULATOR_PLAYBACK_INIT", "SIMULATOR_PLAYBACK_WINDOW", "SIMULATOR_PLAYBACK_DELETE");
     }
@@ -424,7 +461,18 @@ class M1C3SimulatorIntegrationTest {
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isGatewayTimeout())
                     .andExpect(jsonPath("$.errorCode").value("SIMULATOR_SERVICE_UNREACHABLE_OR_TIMEOUT"));
-            RecordingSessionEntity unfinalized = sessionRepository.findById(UUID.fromString(sidFail)).orElseThrow();
+            RecordingSessionEntity unfinalized = DbContextHolder.runWithContext(
+                    DbExecutionContext.authenticatedUser(
+                            IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                            null,
+                            "researcher_c3_rst",
+                            java.util.Set.of("ROLE_researcher_analyst"),
+                            null,
+                            null
+                    ),
+                    () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                            .execute(s -> sessionRepository.findById(UUID.fromString(sidFail)).orElseThrow())
+            );
             assertThat(unfinalized.getFinalizedAt()).isNull();
         } finally {
             pythonSimProcess = startPythonSimulatorProcess(simPort);
@@ -445,20 +493,40 @@ class M1C3SimulatorIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.errorCode").value("STORAGE_CHECKSUM_MISMATCH"));
-        RecordingSessionEntity unfinalizedCorrupt = sessionRepository.findById(UUID.fromString(sidCorrupt)).orElseThrow();
+        RecordingSessionEntity unfinalizedCorrupt = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "researcher_c3_rst",
+                        java.util.Set.of("ROLE_researcher_analyst"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> sessionRepository.findById(UUID.fromString(sidCorrupt)).orElseThrow())
+        );
         assertThat(unfinalizedCorrupt.getFinalizedAt()).isNull();
     }
 
     private void assertDatabaseTriggersEnforceImmutability(UUID sessionId) throws SQLException {
         try (Connection conn = DriverManager.getConnection(
                 postgres.getJdbcUrl(), "somnisense_app", "test_app_pwd")) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement ctx = conn.prepareStatement(
+                    "SELECT set_config('somnisense.tenant_id', '00000000-0000-4000-8000-000000000001', true), "
+                            + "set_config('somnisense.actor_roles', 'ROLE_researcher_analyst', true), "
+                            + "set_config('somnisense.actor_subject', 'researcher_c3_a', true)")) {
+                ctx.execute();
+            }
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE recording_sessions SET duration_seconds = 99.0 WHERE session_id = ?")) {
                 ps.setObject(1, sessionId);
+                var sp = conn.setSavepoint();
                 try {
                     ps.executeUpdate();
                     throw new AssertionError("Expected DB trigger to reject duration_seconds update on finalized session");
                 } catch (SQLException expected) {
+                    conn.rollback(sp);
                     assertThat(expected.getSQLState()).isEqualTo("23514");
                 }
             }
@@ -467,13 +535,16 @@ class M1C3SimulatorIntegrationTest {
                             + "VALUES (?, 'HR_1HZ_CSV', 'sessions/test/hr.csv', ?, 10, 1)")) {
                 ps.setObject(1, sessionId);
                 ps.setString(2, "a".repeat(64));
+                var sp = conn.setSavepoint();
                 try {
                     ps.executeUpdate();
                     throw new AssertionError("Expected DB trigger to reject stream_assets insert on finalized session");
                 } catch (SQLException expected) {
+                    conn.rollback(sp);
                     assertThat(expected.getSQLState()).isEqualTo("23514");
                 }
             }
+            conn.rollback();
         }
     }
 

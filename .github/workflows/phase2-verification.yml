@@ -56,6 +56,18 @@ jobs:
           echo "$maven_home/bin" >> "$GITHUB_PATH"
           "$maven_home/bin/mvn" --version
 
+      - name: Set up Python 3.12 for simulator integration tests
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install uv and sync simulator_service virtualenv
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir "uv==0.13.9"
+          uv sync --project simulator_service --frozen
+
       - name: Verify V1-V14 migration checksums
         shell: bash
         run: |
@@ -63,11 +75,9 @@ jobs:
           sha256sum backend/src/main/resources/db/migration/V*.sql > "$RUNNER_TEMP/migration-sha256.txt"
           cat "$RUNNER_TEMP/migration-sha256.txt"
 
-      # Excludes the 7 legacy P0-03 suites (M1AApplicationIntegrationTest, M1B2InferenceIntegrationTest,
-      # M1C3SimulatorIntegrationTest, M1C4EndToEndWorkflowIntegrationTest, M1C5HardeningIntegrationTest,
-      # M3AIdentityTenantLifecycleIntegrationTest, M3BOidcBffSecurityIntegrationTest) which rely on
-      # pre-V12 raw SQL or Windows-local .venv / I:\ paths.
-      - name: Run Phase 2 compatible PG19 regression matrix (36 classes)
+      # Excludes only the 2 @Tag("real-runtime") suites (M1C4EndToEndWorkflowIntegrationTest,
+      # M1C5HardeningIntegrationTest) that require external frozen P6B runtime_bundles weights.
+      - name: Run Phase 2 compatible PG19 regression matrix (42 classes)
         id: java_pg19
         continue-on-error: true
         shell: bash
@@ -75,7 +85,7 @@ jobs:
           set -o pipefail
           mvn --batch-mode --no-transfer-progress \
             '-Dsurefire.reportNameSuffix=phase2-ubuntu' \
-            '-Dtest=TelemetryLogObservabilityTest,WorkstreamBTimestampSyncTest,WorkstreamEAndIRecoverySecurityTest,P1ContractRemediationUnitTest,P1ContractRemediationIntegrationTest,P2QeConsolidatedIntegrationFailureTest,P0New9TenantDrainCoalescingIntegrationTest,P0New9CoalescingUnitTest,P2QdRecoveryAndFencingIntegrationTest,P2QdReadinessAndRecoveryUnitTest,OperationalMetricsTest,ActuatorHealthConfigurationTest,RequestCorrelationTest,P2V14MigrationAndUpgradeTest,P2V14DurableRetrySchedulingIntegrationTest,P2QcStage2QualificationTest,M5Stage3BDurableQueueUnitTest,M5Stage3BDurableQueueIntegrationTest,M5Stage3CGpuLeaseUnitTest,M5Stage3CGpuLeaseIntegrationTest,M5PatientBackendUnitTest,InferenceRetryPolicyTest,ArtifactReconciliationDryRunQualificationTest,AtomicFilesystemPromotionTest,FilesystemBlobStorageContractTest,M1C5UnitHardeningTest,M5V13DatabaseMigrationTest,M3CV12RlsDatabaseMigrationTest,M3CPoolSizeOneRlsIntegrationTest,M3CRlsSpringIntegrationTest,M4AdminGovernanceIntegrationTest,M4ProvisioningValidationUnitTest,SecurityConfigFailClosedTest,DatabaseStartupSafetyTest,M5PatientPortalBackendIntegrationTest,M5PatientPortalPoolSizeOneIntegrationTest' \
+            '-Dtest=M1AApplicationIntegrationTest,M1B2InferenceIntegrationTest,M1C3SimulatorIntegrationTest,M3AIdentityTenantLifecycleIntegrationTest,M3BOidcBffSecurityIntegrationTest,M5PatientPortalAdversarialIntegrationTest,TelemetryLogObservabilityTest,WorkstreamBTimestampSyncTest,WorkstreamEAndIRecoverySecurityTest,P1ContractRemediationUnitTest,P1ContractRemediationIntegrationTest,P2QeConsolidatedIntegrationFailureTest,P0New9TenantDrainCoalescingIntegrationTest,P0New9CoalescingUnitTest,P2QdRecoveryAndFencingIntegrationTest,P2QdReadinessAndRecoveryUnitTest,OperationalMetricsTest,ActuatorHealthConfigurationTest,RequestCorrelationTest,P2V14MigrationAndUpgradeTest,P2V14DurableRetrySchedulingIntegrationTest,P2QcStage2QualificationTest,M5Stage3BDurableQueueUnitTest,M5Stage3BDurableQueueIntegrationTest,M5Stage3CGpuLeaseUnitTest,M5Stage3CGpuLeaseIntegrationTest,M5PatientBackendUnitTest,InferenceRetryPolicyTest,ArtifactReconciliationDryRunQualificationTest,AtomicFilesystemPromotionTest,FilesystemBlobStorageContractTest,M1C5UnitHardeningTest,M5V13DatabaseMigrationTest,M3CV12RlsDatabaseMigrationTest,M3CPoolSizeOneRlsIntegrationTest,M3CRlsSpringIntegrationTest,M4AdminGovernanceIntegrationTest,M4ProvisioningValidationUnitTest,SecurityConfigFailClosedTest,DatabaseStartupSafetyTest,M5PatientPortalBackendIntegrationTest,M5PatientPortalPoolSizeOneIntegrationTest' \
             -f backend/pom.xml test 2>&1 | tee "$RUNNER_TEMP/phase2-ubuntu-mvn.log"
 
       - name: Sanitize Surefire evidence and require zero failures
@@ -144,7 +154,7 @@ jobs:
               stream.write(f'P2_XML_COUNT={len(files)}\nP2_TESTS={total}\nP2_PROBLEMS={failures+errors+skipped}\n')
           test_outcome = os.environ.get('TEST_OUTCOME', 'unknown')
           problems = failures + errors + skipped
-          if test_outcome != 'success' or len(files) != 36 or total < 1 or problems != 0:
+          if test_outcome != 'success' or len(files) != 42 or total < 1 or problems != 0:
               print(
                   f'Phase 2 Ubuntu PG19 verification failed: outcome={test_outcome} reports={len(files)} tests={total} problems={problems}',
                   file=sys.stderr,
@@ -216,32 +226,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $artifactRoot = 'backend/target/phase2-artifacts/windows'
           $dest = Join-Path $artifactRoot 'surefire'
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          $reports = Get-ChildItem -Path 'backend/target/surefire-reports' -Filter 'TEST-*-phase2-windows.xml' -ErrorAction SilentlyContinue
-          $problems = 0
-          $secretRegex = '(?i)(password|secret|token|authorization|bearer\s+|jdbc:postgresql://)[^\s"<&]+'
-          foreach ($r in $reports) {
-            [xml]$doc = Get-Content -LiteralPath $r.FullName -Raw -Encoding utf8
-            foreach ($tag in @('properties', 'system-out', 'system-err')) {
-              $nodes = @($doc.SelectNodes("//$tag"))
-              foreach ($n in $nodes) { if ($n.ParentNode) { $null = $n.ParentNode.RemoveChild($n) } }
-            }
-            foreach ($node in $doc.SelectNodes('//*')) {
-              if ($node.Attributes) {
-                foreach ($attr in @($node.Attributes)) {
-                  $attr.Value = [regex]::Replace($attr.Value, $secretRegex, '[REDACTED]')
-                }
-              }
-              if ($node.'#text') {
-                $node.'#text' = [regex]::Replace($node.'#text', $secretRegex, '[REDACTED]')
-              }
-            }
-            $problems += [int]$doc.testsuite.failures + [int]$doc.testsuite.errors + [int]$doc.testsuite.skipped
-            $doc.Save((Join-Path $dest $r.Name))
-          }
-          $count = ($reports | Measure-Object).Count
-          if ($env:WIN_TEST_OUTCOME -ne 'success' -or $count -ne 20 -or $problems -ne 0) {
-            throw "Windows Phase 2 verification failed: outcome=$env:WIN_TEST_OUTCOME reports=$count problems=$problems"
+          $summaryJson = & '.github/scripts/sanitize-windows-surefire.ps1' -InputDir 'backend/target/surefire-reports' -OutputDir $dest -ReportFilter 'TEST-*-phase2-windows.xml'
+          $summary = $summaryJson | ConvertFrom-Json
+          if ($env:WIN_TEST_OUTCOME -ne 'success' -or $summary.reports -ne 20 -or $summary.tests -lt 1 -or $summary.problems -ne 0) {
+            throw "Windows Phase 2 verification failed: outcome=$env:WIN_TEST_OUTCOME reports=$($summary.reports) tests=$($summary.tests) problems=$($summary.problems)"
           }
 
       - name: Upload Windows Java evidence
@@ -268,9 +256,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Verify PowerShell availability for Surefire sanitizer tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v pwsh >/dev/null 2>&1 || { echo "pwsh is required for Windows XML sanitizer tests" >&2; exit 1; }
+          pwsh --version
+
       - name: Install uv
         shell: bash
-        run: python -m pip install --no-cache-dir uv
+        run: python -m pip install --no-cache-dir "uv==0.13.9"
 
       - name: Run simulator_service pytest suite
         shell: bash

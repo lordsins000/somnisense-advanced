@@ -775,7 +775,15 @@ public class IdentityLifecycleService {
     @Transactional(readOnly = true)
     public TenantEntity resolveActiveTenantForSessionWrite(Authentication actorAuth, UUID requestedTenantId) {
         TenantEntity tenant = (requestedTenantId == null)
-                ? getDefaultResearchTenant()
+                ? tenantRepository.findByTenantSlug(DEFAULT_RESEARCH_TENANT_SLUG)
+                        .orElseThrow(() -> denyGovernance(
+                                actorAuth,
+                                "SESSION_CREATE",
+                                "tenant:" + DEFAULT_RESEARCH_TENANT_ID,
+                                HttpStatus.FORBIDDEN,
+                                "TENANT_MEMBERSHIP_REQUIRED",
+                                "Actor must hold an ACTIVE researcher_analyst membership in the requested tenant."
+                        ))
                 : tenantRepository.findById(requestedTenantId)
                         .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("TENANT_NOT_FOUND", "Requested tenant not found."));
         if (tenant.getTenantStatus() != DomainEnums.TenantStatus.ACTIVE) {

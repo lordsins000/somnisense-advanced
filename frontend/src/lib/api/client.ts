@@ -278,11 +278,45 @@ export class ApiClient {
     if (!signal) {
       return this.csrfRefreshInFlight;
     }
-    return this.csrfRefreshInFlight.then((csrfToken) => {
+    return new Promise<string | null>((resolve, reject) => {
       if (signal.aborted) {
-        throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+        reject(createAbortedError());
+        return;
       }
-      return csrfToken;
+      const onAbort = () => {
+        signal.removeEventListener('abort', onAbort);
+        reject(createAbortedError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.csrfRefreshInFlight!.then(
+        (csrfToken) => {
+          signal.removeEventListener('abort', onAbort);
+          if (signal.aborted) {
+            reject(createAbortedError());
+          } else {
+            resolve(csrfToken);
+          }
+        },
+        (err: unknown) => {
+          signal.removeEventListener('abort', onAbort);
+          if (signal.aborted) {
+            reject(createAbortedError());
+            return;
+          }
+          reject(
+            err instanceof Error
+              ? err
+              : new ApiClientError({
+                  kind: 'network',
+                  status: null,
+                  code: 'CSRF_BOOTSTRAP_FAILED',
+                  title: 'CSRF Bootstrap Error',
+                  message: 'Unable to initialize CSRF protection.',
+                  retryable: false,
+                }),
+          );
+        },
+      );
     });
   }
 
@@ -393,8 +427,11 @@ export class ApiClient {
     if (this.needsCsrfCookieRefresh(token, method, explicitCsrfHeader)) {
       return Promise.resolve(
         this.resolveCsrfTokenForUnsafeRequest(token, method, explicitCsrfHeader, options.signal),
-      ).then((refreshedCsrf) =>
-        this.dispatchUploadXhr<T>(url, method, token, refreshedCsrf, options),
+      ).then(
+        (refreshedCsrf) => this.dispatchUploadXhr<T>(url, method, token, refreshedCsrf, options),
+        (err) => {
+          throw this.mapCaughtFailure(err, method, options.signal, () => false);
+        },
       );
     }
 

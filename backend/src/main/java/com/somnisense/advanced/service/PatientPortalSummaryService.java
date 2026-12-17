@@ -3,12 +3,16 @@ package com.somnisense.advanced.service;
 import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.PatientConsentEventEntity;
 import com.somnisense.advanced.domain.PatientEntity;
+import com.somnisense.advanced.domain.TenantEntity;
 import com.somnisense.advanced.domain.UserEntity;
 import com.somnisense.advanced.repository.PatientConsentEventRepository;
 import com.somnisense.advanced.repository.PatientRepository;
 import com.somnisense.advanced.repository.PatientUserLinkRepository;
 import com.somnisense.advanced.repository.PredictionRunRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
+import com.somnisense.advanced.repository.TenantMembershipRepository;
+import com.somnisense.advanced.repository.TenantRepository;
+import com.somnisense.advanced.repository.UserRepository;
 import com.somnisense.advanced.security.DbContextHolder;
 import com.somnisense.advanced.security.DbExecutionContext;
 import com.somnisense.advanced.web.ApiDtos;
@@ -25,6 +29,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -46,8 +51,12 @@ public class PatientPortalSummaryService {
     private final PatientRepository patientRepository;
     private final RecordingSessionRepository recordingSessionRepository;
     private final PredictionRunRepository predictionRunRepository;
+    private final UserRepository userRepository;
+    private final TenantRepository tenantRepository;
+    private final TenantMembershipRepository tenantMembershipRepository;
     private final AuditService auditService;
     private final TransactionTemplate readTx;
+    private final TransactionTemplate projectionReadTx;
 
     public PatientPortalSummaryService(
             PatientConsentService patientConsentService,
@@ -55,6 +64,9 @@ public class PatientPortalSummaryService {
             PatientRepository patientRepository,
             RecordingSessionRepository recordingSessionRepository,
             PredictionRunRepository predictionRunRepository,
+            UserRepository userRepository,
+            TenantRepository tenantRepository,
+            TenantMembershipRepository tenantMembershipRepository,
             AuditService auditService,
             PlatformTransactionManager txManager
     ) {
@@ -63,9 +75,18 @@ public class PatientPortalSummaryService {
         this.patientRepository = patientRepository;
         this.recordingSessionRepository = recordingSessionRepository;
         this.predictionRunRepository = predictionRunRepository;
+        this.userRepository = userRepository;
+        this.tenantRepository = tenantRepository;
+        this.tenantMembershipRepository = tenantMembershipRepository;
         this.auditService = auditService;
         this.readTx = new TransactionTemplate(txManager);
         this.readTx.setReadOnly(true);
+        // Projection authorization and summary queries share one REPEATABLE READ snapshot:
+        // revocations committed before the projection checkpoint deny immediately, while
+        // concurrent revocations committed after snapshot start follow MVCC snapshot semantics.
+        this.projectionReadTx = new TransactionTemplate(txManager);
+        this.projectionReadTx.setReadOnly(true);
+        this.projectionReadTx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     }
 
     private record VerifiedPortalAccess(
@@ -88,13 +109,32 @@ public class PatientPortalSummaryService {
         }
     }
 
+    private record SnapshotAuthorizationResult<T>(
+            ProjectionOutcome<T> denyOutcome,
+            String snapshotPolicyVersion,
+            Instant snapshotConsentGrantedAt
+    ) {
+        static <T> SnapshotAuthorizationResult<T> authorized(String policyVersion, Instant grantedAt) {
+            return new SnapshotAuthorizationResult<>(null, policyVersion, grantedAt);
+        }
+
+        static <T> SnapshotAuthorizationResult<T> denied(ProjectionOutcome<T> denyOutcome) {
+            return new SnapshotAuthorizationResult<>(denyOutcome, null, null);
+        }
+    }
+
     public ApiDtos.PatientPortalSummaryResponse getOwnPortalSummary(Authentication auth) {
         assertNoOuterTransactionActive();
         VerifiedPortalAccess access = verifyLinkAndActiveConsentUnderPatientRole(auth, "system:patient_summary");
         DbExecutionContext projectionCtx = buildTenantBoundProjectionContext(access);
 
         ProjectionOutcome<ApiDtos.PatientPortalSummaryResponse> outcome = DbContextHolder.runWithContext(projectionCtx, () ->
-                readTx.execute(status -> {
+                projectionReadTx.execute(status -> {
+                    SnapshotAuthorizationResult<ApiDtos.PatientPortalSummaryResponse> snapAuth =
+                            verifyAuthorizationInProjectionSnapshot(access);
+                    if (snapAuth.denyOutcome() != null) {
+                        return snapAuth.denyOutcome();
+                    }
                     Optional<PatientEntity> patientOpt = patientRepository.findById(access.patientId());
                     if (patientOpt.isEmpty()) {
                         return ProjectionOutcome.deny(HttpStatus.NOT_FOUND, "PATIENT_NOT_FOUND", "Patient record not found.");
@@ -135,8 +175,8 @@ public class PatientPortalSummaryService {
                             access.patientId(),
                             patient.getPatientPseudonym(),
                             DomainEnums.ConsentScope.PORTAL_SUMMARY_READ,
-                            access.policyVersion(),
-                            access.consentGrantedAt(),
+                            snapAuth.snapshotPolicyVersion(),
+                            snapAuth.snapshotConsentGrantedAt(),
                             sessionDtos.size(),
                             sessionDtos,
                             NON_CLINICAL_DISCLAIMER,
@@ -167,7 +207,12 @@ public class PatientPortalSummaryService {
         DbExecutionContext projectionCtx = buildTenantBoundProjectionContext(access);
 
         ProjectionOutcome<ApiDtos.PatientSessionSummaryResponse> outcome = DbContextHolder.runWithContext(projectionCtx, () ->
-                readTx.execute(status -> {
+                projectionReadTx.execute(status -> {
+                    SnapshotAuthorizationResult<ApiDtos.PatientSessionSummaryResponse> snapAuth =
+                            verifyAuthorizationInProjectionSnapshot(access);
+                    if (snapAuth.denyOutcome() != null) {
+                        return snapAuth.denyOutcome();
+                    }
                     Optional<PatientEntity> patientOpt = patientRepository.findById(access.patientId());
                     if (patientOpt.isEmpty()) {
                         return ProjectionOutcome.deny(HttpStatus.NOT_FOUND, "PATIENT_NOT_FOUND", "Patient record not found.");
@@ -271,6 +316,79 @@ public class PatientPortalSummaryService {
             );
         }
         return access;
+    }
+
+    /**
+     * Authoritative projection authorization checkpoint inside the read-only REPEATABLE READ
+     * transaction: the first query establishes the PostgreSQL MVCC snapshot, then verifies
+     * active portal user account, active tenant & patient membership, active 1:1 link, and
+     * latest GRANTED consent, returning consent metadata from this exact snapshot.
+     */
+    private <T> SnapshotAuthorizationResult<T> verifyAuthorizationInProjectionSnapshot(VerifiedPortalAccess access) {
+        Optional<UserEntity> userOpt = userRepository.findById(access.userId());
+        if (userOpt.isEmpty()) {
+            return SnapshotAuthorizationResult.denied(ProjectionOutcome.deny(
+                    HttpStatus.FORBIDDEN,
+                    "USER_NOT_FOUND",
+                    "Authenticated portal account was not found."
+            ));
+        }
+        if (userOpt.get().getAccountStatus() != DomainEnums.AccountStatus.ACTIVE) {
+            return SnapshotAuthorizationResult.denied(ProjectionOutcome.deny(
+                    HttpStatus.FORBIDDEN,
+                    "ACCOUNT_NOT_ACTIVE",
+                    "Portal account must be ACTIVE."
+            ));
+        }
+
+        Optional<TenantEntity> tenantOpt = tenantRepository.findById(access.tenantId());
+        if (tenantOpt.isEmpty() || tenantOpt.get().getTenantStatus() != DomainEnums.TenantStatus.ACTIVE) {
+            return SnapshotAuthorizationResult.denied(ProjectionOutcome.deny(
+                    HttpStatus.FORBIDDEN,
+                    "TENANT_INACTIVE",
+                    "Active tenant context is required for portal access."
+            ));
+        }
+
+        if (!tenantMembershipRepository.existsByTenant_TenantIdAndUser_UserIdAndTenantRoleAndMembershipStatus(
+                access.tenantId(),
+                access.userId(),
+                DomainEnums.TenantRole.patient,
+                DomainEnums.MembershipStatus.ACTIVE
+        )) {
+            return SnapshotAuthorizationResult.denied(ProjectionOutcome.deny(
+                    HttpStatus.FORBIDDEN,
+                    "TENANT_MEMBERSHIP_REQUIRED",
+                    "An active patient tenant membership is required for portal access."
+            ));
+        }
+
+        Optional<PatientUserLinkRepository.ActiveLinkView> activeLinkOpt =
+                patientConsentService.findSingleActiveLinkForPatient(access.userId());
+        if (activeLinkOpt.isEmpty() || !access.patientId().equals(activeLinkOpt.get().getPatientId())) {
+            return SnapshotAuthorizationResult.denied(ProjectionOutcome.deny(
+                    HttpStatus.FORBIDDEN,
+                    "PATIENT_PORTAL_LINK_REQUIRED",
+                    "An active patient portal link is required to view summaries."
+            ));
+        }
+
+        Optional<PatientConsentEventEntity> latestConsent = consentEventRepository
+                .findFirstByTenantIdAndPatientIdAndUserIdAndConsentScopeOrderByOccurredAtDescConsentEventIdDesc(
+                        access.tenantId(),
+                        access.patientId(),
+                        access.userId(),
+                        DomainEnums.ConsentScope.PORTAL_SUMMARY_READ
+                );
+        if (latestConsent.isEmpty() || latestConsent.get().getEventType() != DomainEnums.ConsentEventType.GRANTED) {
+            return SnapshotAuthorizationResult.denied(ProjectionOutcome.deny(
+                    HttpStatus.FORBIDDEN,
+                    "PORTAL_CONSENT_REQUIRED",
+                    "Active PORTAL_SUMMARY_READ consent is required before accessing patient summaries."
+            ));
+        }
+        PatientConsentEventEntity granted = latestConsent.get();
+        return SnapshotAuthorizationResult.authorized(granted.getPolicyVersion(), granted.getOccurredAt());
     }
 
     private static void assertNoOuterTransactionActive() {

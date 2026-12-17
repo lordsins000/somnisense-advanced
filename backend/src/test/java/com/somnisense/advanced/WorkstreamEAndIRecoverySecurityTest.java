@@ -12,12 +12,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.somnisense.advanced.domain.DomainEnums;
 import com.somnisense.advanced.domain.PatientConsentEventEntity;
 import com.somnisense.advanced.domain.PatientEntity;
+import com.somnisense.advanced.domain.TenantEntity;
 import com.somnisense.advanced.domain.UserEntity;
 import com.somnisense.advanced.repository.PatientConsentEventRepository;
 import com.somnisense.advanced.repository.PatientRepository;
 import com.somnisense.advanced.repository.PatientUserLinkRepository;
 import com.somnisense.advanced.repository.PredictionRunRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
+import com.somnisense.advanced.repository.TenantMembershipRepository;
+import com.somnisense.advanced.repository.TenantRepository;
+import com.somnisense.advanced.repository.UserRepository;
 import com.somnisense.advanced.security.DbContextHolder;
 import com.somnisense.advanced.security.DbExecutionContext;
 import com.somnisense.advanced.service.AuditService;
@@ -95,12 +99,16 @@ class WorkstreamEAndIRecoverySecurityTest {
         PatientRepository patientRepo = mock(PatientRepository.class);
         RecordingSessionRepository sessionRepo = mock(RecordingSessionRepository.class);
         PredictionRunRepository runRepo = mock(PredictionRunRepository.class);
+        UserRepository userRepo = mock(UserRepository.class);
+        TenantRepository tenantRepo = mock(TenantRepository.class);
+        TenantMembershipRepository membershipRepo = mock(TenantMembershipRepository.class);
         AuditService audit = mock(AuditService.class);
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
 
         PatientPortalSummaryService service = new PatientPortalSummaryService(
-                consentService, consentRepo, patientRepo, sessionRepo, runRepo, audit, txManager);
+                consentService, consentRepo, patientRepo, sessionRepo, runRepo,
+                userRepo, tenantRepo, membershipRepo, audit, txManager);
         var patAuth = new UsernamePasswordAuthenticationToken("pat-adv", "n/a", List.of(new SimpleGrantedAuthority("ROLE_patient")));
 
         // 1. Active outer transaction must fail closed before opening nested context switch
@@ -124,6 +132,13 @@ class WorkstreamEAndIRecoverySecurityTest {
         UserEntity patUser = new UserEntity("somnisense-local-dev", "pat-adv", "Patient Adv", DomainEnums.AccountStatus.ACTIVE);
         ReflectionTestUtils.setField(patUser, "userId", userId);
         when(consentService.requireActivePortalUser(patAuth)).thenReturn(patUser);
+        when(userRepo.findById(userId)).thenReturn(Optional.of(patUser));
+        TenantEntity activeTenant = new TenantEntity("default_research", "Default Research");
+        ReflectionTestUtils.setField(activeTenant, "tenantId", tenantId);
+        when(tenantRepo.findById(tenantId)).thenReturn(Optional.of(activeTenant));
+        when(membershipRepo.existsByTenant_TenantIdAndUser_UserIdAndTenantRoleAndMembershipStatus(
+                tenantId, userId, DomainEnums.TenantRole.patient, DomainEnums.MembershipStatus.ACTIVE))
+                .thenReturn(true);
 
         PatientUserLinkRepository.ActiveLinkView linkView = mock(PatientUserLinkRepository.ActiveLinkView.class);
         when(linkView.getPatientId()).thenReturn(patientId);
