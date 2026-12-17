@@ -5,10 +5,8 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
 import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.stereotype.Component;
 
 /** Fixed-name, fixed-label process metrics. Never attach domain or request identifiers. */
@@ -16,35 +14,23 @@ import org.springframework.stereotype.Component;
 public final class OperationalMetrics {
     private static final Set<String> STORAGE_OPERATIONS = Set.of("stage", "commit", "promote", "verify", "read", "delete", "exists", "inspect");
     private final MeterRegistry registry;
-    private final AtomicLong queueDepth = new AtomicLong();
-    private final AtomicLong queueAgeMillis = new AtomicLong();
+    private final AtomicReference<QueueSnapshot> queueSnapshot =
+            new AtomicReference<>(new QueueSnapshot(0L, 0L));
     private final AtomicLong gpuActive = new AtomicLong();
-    private final ConcurrentMap<UUID, long[]> tenantQueueSnapshots = new ConcurrentHashMap<>();
 
     public OperationalMetrics(MeterRegistry registry) {
         this.registry = registry;
-        registry.gauge("somnisense.queue.depth", queueDepth);
-        registry.gauge("somnisense.queue.oldest.age", queueAgeMillis, value -> value.get() / 1000.0);
+        registry.gauge("somnisense.queue.depth", queueSnapshot, value -> value.get().depth());
+        registry.gauge("somnisense.queue.oldest.age", queueSnapshot, value -> value.get().oldestAgeMillis() / 1000.0);
         registry.gauge("somnisense.gpu.execution.active", gpuActive);
         registry.gauge("somnisense.gpu.execution.max", this, ignored -> 1.0);
     }
 
     public void queueSnapshot(long depth, long oldestAgeMillis) {
-        queueDepth.set(Math.max(0L, depth));
-        queueAgeMillis.set(Math.max(0L, oldestAgeMillis));
+        queueSnapshot.set(new QueueSnapshot(Math.max(0L, depth), Math.max(0L, oldestAgeMillis)));
     }
 
-    public void tenantQueueSnapshot(UUID tenantId, long depth, long oldestAgeMillis) {
-        if (tenantId == null) return;
-        tenantQueueSnapshots.put(tenantId, new long[] {Math.max(0L, depth), Math.max(0L, oldestAgeMillis)});
-        long totalDepth = 0L;
-        long oldest = 0L;
-        for (long[] snapshot : tenantQueueSnapshots.values()) {
-            totalDepth += snapshot[0];
-            oldest = Math.max(oldest, snapshot[1]);
-        }
-        queueSnapshot(totalDepth, oldest);
-    }
+    private record QueueSnapshot(long depth, long oldestAgeMillis) { }
 
     public void gpuLeaseOutcome(String outcome) {
         boundedCounter("somnisense.gpu.lease.outcomes", "outcome", outcome, Set.of("acquired", "busy", "expired", "recovered", "recovery_empty", "failed"));

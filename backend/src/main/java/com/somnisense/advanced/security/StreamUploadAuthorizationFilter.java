@@ -50,8 +50,7 @@ public final class StreamUploadAuthorizationFilter extends OncePerRequestFilter 
                 try {
                     sessionId = UUID.fromString(rawSessionId);
                 } catch (IllegalArgumentException ex) {
-                    filterChain.doFilter(request, response);
-                    return;
+                    throw new AccessDeniedException("Access denied");
                 }
                 Authentication auth = SecurityContextHolder.getContext().getAuthentication();
                 if (!sessionAccessGuard.canModifySession(sessionId, auth)) {

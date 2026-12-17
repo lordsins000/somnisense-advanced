@@ -302,6 +302,40 @@ class M3AIdentityTenantLifecycleIntegrationTest {
     }
 
     @Test
+    void localJwtAuthorityRevocationAppliesToConcurrentSubsequentRequests() throws Exception {
+        String jwt = mintToken("m3a_immediate_revoke", "system_admin");
+        UserEntity user = findLocalDevUser("m3a_immediate_revoke");
+        inAdminRlsContext(() -> {
+            var role = platformRoleRepository.findByUser_UserIdAndRoleName(
+                    user.getUserId(), DomainEnums.PlatformRoleName.system_admin).orElseThrow();
+            platformRoleRepository.delete(role);
+            platformRoleRepository.flush();
+            return null;
+        });
+
+        int requestCount = 8;
+        var executor = Executors.newFixedThreadPool(requestCount);
+        var start = new CountDownLatch(1);
+        try {
+            List<Future<Integer>> responses = new java.util.ArrayList<>();
+            for (int i = 0; i < requestCount; i++) {
+                responses.add(executor.submit(() -> {
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("request wave did not start");
+                    return mockMvc.perform(get("/api/v1/admin/tenants").header("Authorization", "Bearer " + jwt))
+                            .andReturn().getResponse().getStatus();
+                }));
+            }
+            start.countDown();
+            for (Future<Integer> response : responses) {
+                assertThat(response.get(20, TimeUnit.SECONDS)).isEqualTo(403);
+            }
+        } finally {
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
     void tenantSessionMappingPseudonymConflictReviewerValidationAndSyntheticPatientGuardWork() throws Exception {
         String adminJwt = mintToken("m3a_sess_admin", "system_admin");
         String resAJwt = mintToken("m3a_sess_res_a", "researcher_analyst");

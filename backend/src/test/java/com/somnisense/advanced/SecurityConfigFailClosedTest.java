@@ -31,11 +31,87 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.ObjectMapper;
 
 class SecurityConfigFailClosedTest {
+
+    @Test
+    void resourceServerIssuerMustMatchConfiguredIssuerAndCannotBeOmitted() {
+        var correctIssuer = java.net.URI.create("https://issuer.example.test/realm");
+        var expectedAudience = "somnisense-advanced-api";
+        var correct = Jwt.withTokenValue("token")
+                .header("alg", "RS256")
+                .issuer(correctIssuer)
+                .subject("subject")
+                .audience(java.util.List.of(expectedAudience))
+                .issuedAt(java.time.Instant.now())
+                .expiresAt(java.time.Instant.now().plusSeconds(60))
+                .build();
+        var wrong = Jwt.withTokenValue("token")
+                .header("alg", "RS256")
+                .issuer(java.net.URI.create("https://attacker.example.test/realm"))
+                .subject("subject")
+                .audience(java.util.List.of(expectedAudience))
+                .issuedAt(java.time.Instant.now())
+                .expiresAt(java.time.Instant.now().plusSeconds(60))
+                .build();
+        var missing = Jwt.withTokenValue("token")
+                .header("alg", "RS256")
+                .subject("subject")
+                .audience(java.util.List.of(expectedAudience))
+                .issuedAt(java.time.Instant.now())
+                .expiresAt(java.time.Instant.now().plusSeconds(60))
+                .build();
+
+        assertThat(com.somnisense.advanced.security.OidcBffConfiguration
+                .buildStrictResourceServerValidator(correctIssuer.toString(), expectedAudience)
+                .validate(correct).hasErrors()).isFalse();
+        assertThat(com.somnisense.advanced.security.OidcBffConfiguration
+                .buildStrictResourceServerValidator(correctIssuer.toString(), expectedAudience)
+                .validate(wrong).hasErrors()).isTrue();
+        assertThat(com.somnisense.advanced.security.OidcBffConfiguration
+                .buildStrictResourceServerValidator(correctIssuer.toString(), expectedAudience)
+                .validate(missing).hasErrors()).isTrue();
+        assertThat(com.somnisense.advanced.security.OidcBffConfiguration
+                .buildStrictResourceServerValidator("", expectedAudience)
+                .validate(correct).hasErrors()).isTrue();
+    }
+
+    @Test
+    void uploadFilterDeniesMalformedAndEncodedSessionPathsBeforeTheChain() throws Exception {
+        var guard = org.mockito.Mockito.mock(com.somnisense.advanced.security.SessionAccessGuard.class);
+        org.mockito.Mockito.when(guard.canModifySession(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(false);
+        var filter = new com.somnisense.advanced.security.StreamUploadAuthorizationFilter(guard);
+        var authentication = new UsernamePasswordAuthenticationToken("subject", "n/a", java.util.List.of());
+        try {
+            SecurityContextHolder.getContext().setAuthentication(authentication);
+            for (String path : java.util.List.of(
+                    "/api/v1/sessions/not-a-uuid/streams/audio",
+                    "/api/v1/sessions/123e4567-e89b-12d3-a456-42661417400%31/streams/audio")) {
+                var request = new MockHttpServletRequest("PUT", path);
+                request.setRequestURI(path);
+                request.setContentType("multipart/form-data; boundary=unused");
+                var response = new MockHttpServletResponse();
+                var invoked = new java.util.concurrent.atomic.AtomicBoolean();
+                org.junit.jupiter.api.Assertions.assertThrows(AccessDeniedException.class,
+                        () -> filter.doFilter(request, response, (req, res) -> invoked.set(true)));
+                assertThat(invoked).isFalse();
+            }
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+        org.mockito.Mockito.verify(guard, org.mockito.Mockito.times(1))
+                .canModifySession(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(authentication));
+    }
 
     @Test
     void localJwtServiceAbortsIfLocalAndProdProfilesAreCoActive() {

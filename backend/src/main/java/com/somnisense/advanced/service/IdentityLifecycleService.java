@@ -464,14 +464,13 @@ public class IdentityLifecycleService {
         final UUID headerTid = explicitTenantId;
         return DbContextHolder.runWithContext(
                 DbExecutionContext.authResolver(user.getOidcIssuer(), user.getOidcSubject()),
-                () -> inReadTx(() -> buildActiveLifecycleDecision(user, actor, isOidcPrincipal, requestPath, headerTid))
+                () -> inReadTx(() -> buildActiveLifecycleDecision(user, actor, requestPath, headerTid))
         );
     }
 
     private LifecycleDecision buildActiveLifecycleDecision(
             UserEntity user,
             ResolvedActorIdentity actor,
-            boolean isOidcPrincipal,
             String requestPath,
             UUID explicitTenantId
     ) {
@@ -526,14 +525,10 @@ public class IdentityLifecycleService {
                 null
         );
 
-        if (isOidcPrincipal || !LOCAL_DEV_ISSUER.equals(actor.issuer())
-                || (explicitTenantId != null && projectedRoleTokens.isEmpty())) {
-            List<GrantedAuthority> authorities = projectedRoleTokens.stream()
-                    .<GrantedAuthority>map(SimpleGrantedAuthority::new)
-                    .toList();
-            return LifecycleDecision.permitWithRolesAndContext(DomainEnums.AccountStatus.ACTIVE, authorities, dbContext);
-        }
-        return LifecycleDecision.permit(DomainEnums.AccountStatus.ACTIVE, dbContext);
+        List<GrantedAuthority> authorities = projectedRoleTokens.stream()
+                .<GrantedAuthority>map(SimpleGrantedAuthority::new)
+                .toList();
+        return LifecycleDecision.permitWithRolesAndContext(DomainEnums.AccountStatus.ACTIVE, authorities, dbContext);
     }
 
     private static boolean isAdminPatientLinkPath(String path) {
