@@ -98,10 +98,15 @@ def map_simulator_error(exc: SimulatorError) -> SimHttpError:
 def _validate_affine_sync(sync_slope: Optional[float], sync_intercept_s: Optional[float]) -> tuple[float, float]:
     slope = 1.0 if sync_slope is None else sync_slope
     intercept = 0.0 if sync_intercept_s is None else sync_intercept_s
-    if isinstance(slope, bool) or not isinstance(slope, (int, float)) or not math.isfinite(slope) or slope <= 0.0:
-        raise SimHttpError(400, "INVALID_SYNC_PARAMS", "sync_slope must be finite and > 0.0.")
-    if isinstance(intercept, bool) or not isinstance(intercept, (int, float)) or not math.isfinite(intercept):
-        raise SimHttpError(400, "INVALID_SYNC_PARAMS", "sync_intercept_s must be finite.")
+    if isinstance(slope, bool) or not isinstance(slope, (int, float)) or not math.isfinite(slope) or slope < 0.1 or slope > 10.0:
+        raise SimHttpError(400, "INVALID_SYNC_PARAMS", "sync_slope must be finite and within [0.1, 10.0].")
+    if (
+        isinstance(intercept, bool)
+        or not isinstance(intercept, (int, float))
+        or not math.isfinite(intercept)
+        or abs(intercept) > MAX_DURATION_S
+    ):
+        raise SimHttpError(400, "INVALID_SYNC_PARAMS", "sync_intercept_s must be finite and within [-172800, 172800].")
     return float(slope), float(intercept)
 
 

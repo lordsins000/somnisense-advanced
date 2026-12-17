@@ -460,7 +460,7 @@ def run_runtime_inference(
                 seq = _build_dummy_seq_for_p4b02(req.patient_pseudonym, t_abs, spo2_raw, spo2_mask, spo2_cov30)
                 p_phys = predict_patient_sequence_causal(loaded.p4_model, seq, loaded.p4_stats, modality_mode="spo2_only", device=device)
             else:
-                n_1hz = max(1, int(len(pcm16_4k) // CANONICAL_SR_HZ))
+                n_1hz = int(audio_est.n_target_1hz) if audio_est is not None else max(1, int(len(pcm16_4k) // CANONICAL_SR_HZ))
                 if n_1hz > MAX_RECORDING_SECONDS:
                     raise InternalSecurityError(
                         400, "INVALID_AUDIO_DURATION", f"Audio duration exceeds {MAX_RECORDING_SECONDS}s maximum limit."

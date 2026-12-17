@@ -146,4 +146,45 @@ class AtomicFilesystemPromotionTest {
             }
         }
     }
+
+    @Test
+    void transientReplacementContentionRetriesAtomicallyAndExhaustionFailsClosed() throws Exception {
+        var setup = new LocalFilesystemBlobStorageAdapter(props());
+        byte[] oldBytes = "old-canonical-ntfs".getBytes(StandardCharsets.UTF_8);
+        byte[] newBytes = "new-staged-ntfs".getBytes(StandardCharsets.UTF_8);
+        String stage = key("attempts/ntfs-retry.npz");
+        String canonical = key("ntfs-canonical.npz");
+        setup.commitStagedBlob(staged(setup, oldBytes), canonical);
+        setup.commitStagedBlob(staged(setup, newBytes), stage);
+
+        java.util.concurrent.atomic.AtomicInteger transientAttempts = new java.util.concurrent.atomic.AtomicInteger();
+        var transientContentionAdapter = new LocalFilesystemBlobStorageAdapter(props(), (source, target, options) -> {
+            assertThat(java.util.Arrays.asList(options))
+                    .containsExactlyInAnyOrder(
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                    );
+            if (transientAttempts.incrementAndGet() <= 3) {
+                throw new java.nio.file.AccessDeniedException(source.toString(), target.toString(), "simulated NTFS sharing lock");
+            }
+            return Files.move(source, target, options);
+        });
+        transientContentionAdapter.promoteVerifiedBlob(stage, canonical, sha(newBytes));
+        assertThat(transientAttempts.get()).isEqualTo(4);
+        assertThat(Files.readAllBytes(setup.resolveSafeContainedPath(canonical))).containsExactly(newBytes);
+
+        byte[] thirdBytes = "third-staged-ntfs".getBytes(StandardCharsets.UTF_8);
+        String stage2 = key("attempts/ntfs-exhaust.npz");
+        setup.commitStagedBlob(staged(setup, thirdBytes), stage2);
+        java.util.concurrent.atomic.AtomicInteger exhaustedAttempts = new java.util.concurrent.atomic.AtomicInteger();
+        var exhaustedAdapter = new LocalFilesystemBlobStorageAdapter(props(), (source, target, options) -> {
+            exhaustedAttempts.incrementAndGet();
+            throw new java.nio.file.AccessDeniedException(source.toString(), target.toString(), "persistent NTFS sharing lock");
+        });
+        assertThatThrownBy(() -> exhaustedAdapter.promoteVerifiedBlob(stage2, canonical, sha(thirdBytes)))
+                .isInstanceOf(ApiExceptions.StorageFailureException.class);
+        assertThat(exhaustedAttempts.get()).isEqualTo(24);
+        assertThat(Files.readAllBytes(setup.resolveSafeContainedPath(canonical))).containsExactly(newBytes);
+        assertThat(Files.readAllBytes(setup.resolveSafeContainedPath(stage2))).containsExactly(thirdBytes);
+    }
 }

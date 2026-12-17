@@ -83,6 +83,20 @@ class AudioAdmissionEstimate:
     spo2_density: float
 
 
+def resolve_audio_only_target_1hz(
+    wav_duration_s: float,
+    sync_slope: float,
+    sync_intercept_s: float,
+) -> int:
+    """Compute canonical 1 Hz timeline length for audio-only sessions under affine sync."""
+    mapped_end_s = float(sync_intercept_s) + float(sync_slope) * float(wav_duration_s)
+    if not math.isfinite(mapped_end_s):
+        raise InternalSecurityError(400, "INVALID_SYNC_PARAMS", "Non-finite mapped audio timeline bounds.")
+    if mapped_end_s <= 0.0:
+        return 1
+    return max(1, int(math.floor(mapped_end_s + 1e-12)))
+
+
 def validate_audio_resource_admission(
     hdr: WavHeaderInfo,
     *,
@@ -103,7 +117,11 @@ def validate_audio_resource_admission(
     frame_count = int(hdr.data_bytes) // bytes_per_frame
     est_raw_4k_samples = (frame_count * CANONICAL_SR_HZ + int(hdr.sample_rate_hz) - 1) // int(hdr.sample_rate_hz)
     wav_duration_s = float(hdr.data_bytes) / float(hdr.byte_rate)
-    n_target_1hz = int(n_spo2) if n_spo2 > 0 else max(1, int(est_raw_4k_samples // CANONICAL_SR_HZ))
+    n_target_1hz = (
+        int(n_spo2)
+        if n_spo2 > 0
+        else resolve_audio_only_target_1hz(wav_duration_s, sync_slope, sync_intercept_s)
+    )
 
     if n_target_1hz > MAX_RECORDING_SECONDS:
         raise InternalSecurityError(

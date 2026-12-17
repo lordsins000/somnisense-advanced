@@ -15,6 +15,9 @@ import com.somnisense.advanced.repository.AuditLogRepository;
 import com.somnisense.advanced.repository.ModelVersionRepository;
 import com.somnisense.advanced.repository.PredictionRunRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
+import com.somnisense.advanced.security.DbContextHolder;
+import com.somnisense.advanced.security.DbExecutionContext;
+import com.somnisense.advanced.service.IdentityLifecycleService;
 import com.somnisense.advanced.service.InferenceOrchestrationService;
 import jakarta.servlet.Filter;
 import jakarta.servlet.ReadListener;
@@ -30,17 +33,20 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,6 +69,7 @@ import tools.jackson.databind.ObjectMapper;
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("local")
+@Tag("real-runtime")
 class M1C5HardeningIntegrationTest {
 
     private static final String TEST_SIM_TOKEN = "test-m1c5-simulator-secret-token-8091";
@@ -102,7 +109,7 @@ class M1C5HardeningIntegrationTest {
         simulatorProcess = startSimulatorProcess(simPort);
         inferenceProcess = startInferenceProcess(infPort);
         waitForHealth(simPort, "/internal/v1/health", TEST_SIM_TOKEN);
-        waitForHealth(infPort, "/internal/v1/health", TEST_INF_TOKEN);
+        waitForHealth(infPort, "/internal/v1/readiness", TEST_INF_TOKEN);
     }
 
     @AfterAll
@@ -121,13 +128,51 @@ class M1C5HardeningIntegrationTest {
         }
     }
 
+    private static Path resolvePythonExecutable(Path repoRoot, String serviceDir) {
+        String envOverride = System.getenv("SOMNISENSE_PYTHON_EXE");
+        if (envOverride != null && !envOverride.isBlank() && Files.isRegularFile(Path.of(envOverride.trim()))) {
+            return Path.of(envOverride.trim());
+        }
+        boolean isWindows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        for (String relDir : new String[]{serviceDir, "inference_service", "simulator_service", ""}) {
+            Path base = relDir.isEmpty() ? repoRoot.resolve(".venv") : repoRoot.resolve(relDir).resolve(".venv");
+            Path candidate = isWindows
+                    ? base.resolve("Scripts").resolve("python.exe")
+                    : base.resolve("bin").resolve("python");
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        return Path.of(isWindows ? "python" : "python3");
+    }
+
+    private static String resolveRuntimeBundlesRoot() {
+        String prop = System.getProperty("somnisense.runtime.bundles.root");
+        String configured = (prop != null && !prop.isBlank())
+                ? prop.trim()
+                : System.getenv("SOMNISENSE_RUNTIME_BUNDLES_ROOT");
+        if (configured == null || configured.isBlank()) {
+            throw new IllegalStateException(
+                    "Explicit frozen M1 runtime bundles directory is required for @Tag(\"real-runtime\") tests: "
+                            + "set -Dsomnisense.runtime.bundles.root=<path> or SOMNISENSE_RUNTIME_BUNDLES_ROOT=<path>.");
+        }
+        Path root = Path.of(configured.trim());
+        Path manifest = root.resolve("P6B_Hardened6B_DualPath_PlattCal_v1").resolve("bundle_manifest.json");
+        if (!Files.isDirectory(root) || !Files.isRegularFile(manifest)) {
+            throw new IllegalStateException(
+                    "Configured runtime bundles directory is missing P6B_Hardened6B_DualPath_PlattCal_v1/bundle_manifest.json: "
+                            + root);
+        }
+        return root.toString();
+    }
+
     private static Process startSimulatorProcess(int port) throws IOException {
         Path repoRoot = Path.of("").toAbsolutePath().getParent();
-        Path pyExe = repoRoot.resolve("inference_service").resolve(".venv").resolve("Scripts").resolve("python.exe");
+        Path pyExe = resolvePythonExecutable(repoRoot, "simulator_service");
         String pythonPath = repoRoot.resolve("simulator_service") + System.getProperty("path.separator") + repoRoot.resolve("simulator");
         ProcessBuilder pb = new ProcessBuilder(
                 pyExe.toString(), "-m", "uvicorn", "somnisense_sim_service.main:create_app",
-                "--factory", "--host", "127.0.0.1", "--port", String.valueOf(port), "--no-access-log");
+                "--factory", "--host", "127.0.0.1", "--port", String.valueOf(port), "--workers", "1", "--no-access-log");
         pb.directory(repoRoot.toFile());
         pb.environment().put("PYTHONPATH", pythonPath);
         pb.environment().put("SOMNISENSE_STORAGE_ROOT", tempStorageRoot.toAbsolutePath().toString());
@@ -142,15 +187,16 @@ class M1C5HardeningIntegrationTest {
 
     private static Process startInferenceProcess(int port) throws IOException {
         Path repoRoot = Path.of("").toAbsolutePath().getParent();
-        Path pyExe = repoRoot.resolve("inference_service").resolve(".venv").resolve("Scripts").resolve("python.exe");
+        Path pyExe = resolvePythonExecutable(repoRoot, "inference_service");
         String pythonPath = repoRoot.resolve("inference_service") + System.getProperty("path.separator") + repoRoot.resolve("src");
+        String bundlesRoot = resolveRuntimeBundlesRoot();
         ProcessBuilder pb = new ProcessBuilder(
                 pyExe.toString(), "-m", "uvicorn", "somnisense_inference.main:create_app",
-                "--factory", "--host", "127.0.0.1", "--port", String.valueOf(port));
+                "--factory", "--host", "127.0.0.1", "--port", String.valueOf(port), "--workers", "1");
         pb.directory(repoRoot.toFile());
         pb.environment().put("PYTHONPATH", pythonPath);
         pb.environment().put("SOMNISENSE_STORAGE_ROOT", tempStorageRoot.toAbsolutePath().toString());
-        pb.environment().put("SOMNISENSE_RUNTIME_BUNDLES_ROOT", "I:\\SOMNISENSE_ADVANCED_DATA\\runtime_bundles");
+        pb.environment().put("SOMNISENSE_RUNTIME_BUNDLES_ROOT", bundlesRoot);
         pb.environment().put("SOMNISENSE_ACTIVE_BUNDLE_ID", "P6B_Hardened6B_DualPath_PlattCal_v1");
         pb.environment().put("SOMNISENSE_HOST", "127.0.0.1");
         pb.environment().put("SOMNISENSE_PORT", String.valueOf(port));
@@ -214,6 +260,7 @@ class M1C5HardeningIntegrationTest {
     @Autowired ModelVersionRepository modelVersionRepository;
     @Autowired InferenceOrchestrationService orchestrationService;
     @Autowired DataSource dataSource;
+    @Autowired org.springframework.transaction.PlatformTransactionManager txManager;
 
     @Test
     void uploadAuthorizationEnforcedBeforeStreamReadAcrossMultipartAndOctet() throws Exception {
@@ -324,7 +371,19 @@ class M1C5HardeningIntegrationTest {
         mockMvc.perform(post("/api/v1/sessions/" + sidBadDur + "/finalize").header("Authorization", "Bearer " + token))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_DURATION"));
-        assertThat(auditLogRepository.findAll()).anyMatch(a ->
+        java.util.List<com.somnisense.advanced.domain.AuditLogEntity> audits = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "m1c5-audit-verifier",
+                        Set.of("ROLE_system_admin"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> auditLogRepository.findAll())
+        );
+        assertThat(audits).anyMatch(a ->
                 "SESSION_FINALIZE_INVALID_DURATION".equals(a.getActionType())
                         && a.getOutcome() == DomainEnums.AuditOutcome.DENY
                         && ("session:" + sidBadDur).equals(a.getTargetResource()));
@@ -372,34 +431,81 @@ class M1C5HardeningIntegrationTest {
         assertThat(doneRun.get("qualityAssessmentId").asString()).isEqualTo(qc2);
 
         // V9 blocks updating terminal runs (even error_code) and configuration columns; orphan recovery still works cleanly
-        try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-            assertThatThrownBy(() -> st.executeUpdate(
-                    "UPDATE prediction_runs SET error_code = 'TAMPERED' WHERE run_id = '" + runId + "'"))
-                    .hasMessageContaining("Cannot update terminal prediction run");
-            assertThatThrownBy(() -> st.executeUpdate(
-                    "UPDATE prediction_runs SET quality_assessment_id = '" + qc1 + "' WHERE run_id = '" + runId + "'"))
-                    .hasMessageContaining("Cannot modify immutable configuration or quality lineage");
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try (var ctxPs = conn.prepareStatement(
+                    "SELECT set_config('somnisense.tenant_id', '00000000-0000-4000-8000-000000000001', true), "
+                            + "set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                ctxPs.execute();
+            }
+            try (Statement st = conn.createStatement()) {
+                var sp1 = conn.setSavepoint();
+                assertThatThrownBy(() -> st.executeUpdate(
+                        "UPDATE prediction_runs SET error_code = 'TAMPERED' WHERE run_id = '" + runId + "'"))
+                        .hasMessageContaining("Cannot update terminal prediction run");
+                conn.rollback(sp1);
+
+                var sp2 = conn.setSavepoint();
+                assertThatThrownBy(() -> st.executeUpdate(
+                        "UPDATE prediction_runs SET quality_assessment_id = '" + qc1 + "' WHERE run_id = '" + runId + "'"))
+                        .hasMessageContaining("Cannot modify immutable configuration or quality lineage");
+                conn.rollback(sp2);
+            }
+            conn.rollback();
         }
 
-        PredictionRunEntity orphanNullQc = runRepository.save(new PredictionRunEntity(
-                sessionRepository.findById(UUID.fromString(sidOk)).orElseThrow(),
-                modelVersionRepository.findByModelTag("P6B_Hardened6B_DualPath_PlattCal_v1").orElseThrow(),
-                DomainEnums.JobStatus.INFERRING,
-                DomainEnums.CalibrationStatus.CALIBRATED_TRAIN_ONLY,
-                DomainEnums.SyncContract.CONTRACT_A_RETROSPECTIVE,
-                DomainEnums.OperatingRegime.MAXF1,
-                "R6_Composite_Hardened6B",
-                true,
-                "c".repeat(64),
-                "{}"
-        ));
-        try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-            assertThatThrownBy(() -> st.executeUpdate(
-                    "UPDATE prediction_runs SET quality_assessment_id = '" + qc2 + "' WHERE run_id = '" + orphanNullQc.getRunId() + "'"))
-                    .hasMessageContaining("Cannot modify immutable configuration or quality lineage");
+        PredictionRunEntity orphanNullQc = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "m1c5-seed",
+                        Set.of("ROLE_system_admin"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> runRepository.save(new PredictionRunEntity(
+                                sessionRepository.findById(UUID.fromString(sidOk)).orElseThrow(),
+                                modelVersionRepository.findByModelTag("P6B_Hardened6B_DualPath_PlattCal_v1").orElseThrow(),
+                                DomainEnums.JobStatus.INFERRING,
+                                DomainEnums.CalibrationStatus.CALIBRATED_TRAIN_ONLY,
+                                DomainEnums.SyncContract.CONTRACT_A_RETROSPECTIVE,
+                                DomainEnums.OperatingRegime.MAXF1,
+                                "R6_Composite_Hardened6B",
+                                true,
+                                "c".repeat(64),
+                                "{}"
+                        )))
+        );
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try (var ctxPs = conn.prepareStatement(
+                    "SELECT set_config('somnisense.tenant_id', '00000000-0000-4000-8000-000000000001', true), "
+                            + "set_config('somnisense.actor_roles', 'ROLE_system_admin', true)")) {
+                ctxPs.execute();
+            }
+            try (Statement st = conn.createStatement()) {
+                var sp3 = conn.setSavepoint();
+                assertThatThrownBy(() -> st.executeUpdate(
+                        "UPDATE prediction_runs SET quality_assessment_id = '" + qc2 + "' WHERE run_id = '" + orphanNullQc.getRunId() + "'"))
+                        .hasMessageContaining("Cannot modify immutable configuration or quality lineage");
+                conn.rollback(sp3);
+            }
+            conn.rollback();
         }
-        orchestrationService.recoverOrphanedRunsOnStartup();
-        PredictionRunEntity recovered = runRepository.findById(orphanNullQc.getRunId()).orElseThrow();
+        orchestrationService.executeIdempotentRecoveryPass();
+        PredictionRunEntity recovered = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "researcher_c5_main",
+                        Set.of("ROLE_researcher_analyst"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> runRepository.findById(orphanNullQc.getRunId()).orElseThrow())
+        );
         assertThat(recovered.getJobStatus()).isEqualTo(DomainEnums.JobStatus.FAILED);
         assertThat(recovered.getErrorCode()).isEqualTo("ORPHANED_BY_RESTART");
     }

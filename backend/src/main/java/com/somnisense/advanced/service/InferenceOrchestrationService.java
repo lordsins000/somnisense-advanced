@@ -2149,7 +2149,21 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 ? Math.max(1L, (long) Math.ceil(spo2Meta.csvLastTimestampS()) + 1L)
                 : 0L;
         long nCsvRows = (spo2Meta != null && spo2Meta.csvRowCount() != null) ? spo2Meta.csvRowCount() : 0L;
-        long nTarget1hz = nSpo2 > 0L ? nSpo2 : Math.max(1L, estRaw4kSamples / CANONICAL_AUDIO_SR_HZ);
+        long nTarget1hz;
+        if (nSpo2 > 0L) {
+            nTarget1hz = nSpo2;
+        } else {
+            double wavDurS = wavMeta.wavDurationSeconds() != null
+                    ? wavMeta.wavDurationSeconds()
+                    : (double) frameCount / (double) wavMeta.sampleRateHz();
+            double mappedEndS = interceptS + slope * wavDurS;
+            if (!Double.isFinite(mappedEndS)) {
+                throw new ApiExceptions.InvalidRequestException("INVALID_SYNC_PARAMS", "Non-finite mapped audio bounds.");
+            }
+            nTarget1hz = mappedEndS > 0.0
+                    ? Math.max(1L, (long) Math.floor(mappedEndS + 1e-12))
+                    : 1L;
+        }
 
         if (nTarget1hz > (long) MAX_DURATION_SECONDS) {
             throw new ApiExceptions.InvalidRequestException(

@@ -48,8 +48,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
     summary:
       'Non-clinical research workstation orientation, canonical ADR-001 service topology, and module readiness.',
     availability: 'active',
-    targetMilestone: 'M1-D0',
-    plannedApiPrefix: 'N/A (Static shell foundation)',
+    targetMilestone: 'M5',
+    plannedApiPrefix: '/api/v1 (Workstation shell)',
     requiresAuth: false,
   },
   {
@@ -225,12 +225,6 @@ export function getRouteBreadcrumbMeta(pathname: string): {
     return {
       pageTitle: 'Session Detail',
       sectionLabel: NAV_GROUP_LABELS.ingest,
-    };
-  }
-  if (normalized.startsWith('/patients/')) {
-    return {
-      pageTitle: 'Patient Detail',
-      sectionLabel: NAV_GROUP_LABELS.governance,
     };
   }
   if (normalized === '/gateway-access') {

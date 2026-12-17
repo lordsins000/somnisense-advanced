@@ -1,8 +1,8 @@
-# SOMNISENSE ADVANCED — API Contract Catalog & Compatibility Matrix (Phase 1 Reconciled)
+# SOMNISENSE ADVANCED — API Contract Catalog & Compatibility Matrix (Phase 2 Reconciled)
 
-**Document Status:** Phase 1 Contract-Remediated & Verified Contract Catalog  
-**Scope:** Public Spring Boot API (`:8081` local / `:8080` prod), Internal FastAPI Inference API (`:8090`), Internal FastAPI Simulator API (`:8091`), and Frontend React Gateway Client (`:5173` Vite Dev Proxy)  
-**Contract Integrity Rule:** Originally frozen in Phase 0; updated in Phase 1 (`P1-B` through `P1-D`) to record the verified resolution of `C-01` through `C-06` while keeping `V1`–`V14` migrations, `PredictionRunEntity.maxAttempts = 1`, and disabled runtime retries intact.
+**Document Status:** Phase 2 Reconciled — Phase 1 Contract Decisions (`C-01`–`C-06`) Preserved
+**Scope:** Public Spring Boot API (`:8081` local / `:8080` prod), Internal FastAPI Inference API (`:8090`), Internal FastAPI Simulator API (`:8091`), and Frontend React Gateway Client (`:5173` Vite Dev Proxy)
+**Contract Integrity Rule:** Originally frozen in Phase 0 and remediated in Phase 1 (`C-01`–`C-06`), then reconciled in Phase 2 to record additive hardening across `IdentityLifecycleService`, `PatientPortalSummaryService`, `StreamValidator`, `TelemetryLog`, and frontend `client.ts` while preserving `V1`–`V14` migrations, `PredictionRunEntity.maxAttempts = 1`, disabled runtime retries, and V15-deferred QC schema extensions.
 
 ---
 
@@ -152,3 +152,29 @@ Auth: Distinct `X-Internal-Service-Token` (`InternalUrlValidator` forbids reuse 
 | **C-04** | **MEDIUM** | Public Actuator Security | `/actuator/info` was listed in `application.yml` exposure and `AccountLifecycleFilter` whitelist despite `.anyRequest().denyAll()` | **RESOLVED (`P1-B`)** — Exposure set strictly to `health,metrics`; filter exemption removed; fail-closed `401`/`403` verified |
 | **C-05** | **LOW** | Backend -> Inference Persistence | `PredictionRunResponse.audioActivePct` stores `effective_audio_pct` rather than `valid_audio_pct`; 4-metric SQE subset persisted | **PRESERVED & VERIFIED (`P1-B`/`P1-D`)** — Documented explicitly and UI labeled `"Effective Audio Coverage"` |
 | **C-06** | **LOW** | Frontend Types vs Backend Enums | `TenantMembershipSummary.membershipStatus` listed non-existent `'REVOKED'`; `ml_operator` scope check | **RESOLVED (`P1-B`)** — TS type aligned to `'ACTIVE' \| 'SUSPENDED'`; `ml_operator` read-only RBAC verified |
+
+---
+
+## 5. Phase 2 Contract Reconciliation & QC Persistence Reference (Workstreams B & F)
+
+### 5.1 Physiological CSV & Affine Sync Timeline Rules (Workstream B)
+- **Upload vs Finalization CSV Parity (`StreamValidator.java`)**: `SPO2_1HZ_CSV` now enforces identical strict validation at both upload and finalization (`t_rel_s > prev_t_rel_s` strictly increasing, finite `t_rel_s in [0.0, 172799.0]`, non-numeric header row, complete row column parsing). Duplicate timestamps (`t_rel == prev_t_rel`) are rejected at upload for both `SPO2_1HZ_CSV` and `HR_1HZ_CSV`.
+- **Canonical 1 Hz Timeline Sizing**:
+  - When `SPO2_1HZ_CSV` is present (`n_spo2 > 0`), `n_target_1hz = n_spo2 = max(1, ceil(last_t) + 1)` (at most `172_800`).
+  - When audio-only (`n_spo2 == 0`), Java admission (`InferenceOrchestrationService`), Python admission (`audio_safety.resolve_audio_only_target_1hz`), Python inference (`inference_engine.py`), and Python quality audit (`quality_audit.py`) all compute `n_target_1hz = max(1, floor(sync_intercept_s + sync_slope * wav_duration_s + 1e-12))` when `mapped_end_s > 0.0` (and reject non-positive overlap cleanly with `422 AUDIO_TIMELINE_SPARSE_OR_DISJOINT`).
+- **Simulator Sync Bounds Parity**: `simulator_service` (`registry.py`) enforces `sync_slope in [0.1, 10.0]` and `sync_intercept_s in [-172800.0, 172800.0]`, matching Java and `inference_service`.
+
+### 5.2 Quality Audit Contract & Persistence Mapping (Workstream F — Existing V1 Schema Preserved)
+Flyway `V1`–`V14` remain unchanged (`signal_quality_assessments` schema preserved; `feature_quantiles` stores strictly the Phase 6B `qc6b_*` quantile summaries without overloading).
+
+| Layer | Total Fields | Retained / Exposed Fields | Fields Not Historically Retained |
+|---|---|---|---|
+| **Python FastAPI `QualityAuditResponse`** (`schemas.py:83-106`) | **23** | `session_id`, `qc_schema_version`, `qc_rule_profile`, `audio_present`, `spo2_present`, `sample_rate_hz_input`, `sample_rate_hz_canonical`, `n_seconds_audio`, `n_seconds_spo2`, `n_seconds_evaluated`, `valid_audio_pct`, `effective_audio_pct`, `valid_spo2_pct`, `clipped_masked_pct`, `rule_masked_pct`, `zero_pct`, `silence_pct`, `spectral_flatness_mean`, `stream_quality_flag`, `sync_slope_used`, `sync_intercept_s_used`, `feature_quantiles`, `research_disclaimer` | — |
+| **PostgreSQL `signal_quality_assessments`** (`V1:50-59` + `SignalQualityAssessmentEntity`) | **8** columns (`5` upstream metric fields) | `qc_id`, `session_id`, `qc_schema_version`, `valid_audio_pct`, `valid_spo2_pct`, `clipped_masked_pct`, `feature_quantiles` (`JSONB`), `assessed_at` | `18` upstream response fields discarded before DB insert (`InferenceOrchestrationService.java:666-673`): `qc_rule_profile`, `audio_present`, `spo2_present`, `sample_rate_hz_input`, `sample_rate_hz_canonical`, `n_seconds_audio`, `n_seconds_spo2`, `n_seconds_evaluated`, `effective_audio_pct`, `rule_masked_pct`, `zero_pct`, `silence_pct`, `spectral_flatness_mean`, `stream_quality_flag`, `sync_slope_used`, `sync_intercept_s_used`, plus runtime request/disclaimer wrapper metadata |
+| **Java DTO `QualityAssessmentResponse`** (`ApiDtos.java:121-135`) & Frontend `QualityAssessmentInspector.tsx` | **12** | Persisted DB fields + derived `provenance`, `provenanceLabel`, `syncContract`, `researchDisclaimer`. Frontend displays coverage cards (`Aligned & Finite Audio Coverage`, `Valid SpO2 Coverage`, `Rail-Clipped Masked Timeline`), schema/sync badges, `qc6b_*` quantiles table, and explicit scope notice | Historical DB rows cannot reconstruct the `18` omitted scalar/flag fields without re-auditing immutable stream artifacts. **Future Recommendation (Deferred V15+):** Add nullable columns on `signal_quality_assessments` (`qc_rule_profile`, `effective_audio_pct`, `rule_masked_pct`, `zero_pct`, `silence_pct`, `spectral_flatness_mean`, `stream_quality_flag`, `n_seconds_evaluated`) rather than overloading `feature_quantiles`. |
+
+### 5.3 Phase 2 Behavioral Hardening & Deferred V15 Items
+- **Governance & Membership Fail-Closed Status (`IdentityLifecycleService.java`, `SessionService.java`)**: Both `resolveActiveTenantForSessionWrite` and `resolveActiveTenantForPatientWrite` resolve and authorize the active tenant inside non-overlapping `inReadTx` blocks prior to `writeTx`, returning `403 TENANT_MEMBERSHIP_REQUIRED` (or `409 TENANT_SUSPENDED`) with deferred `DENY` audits safely under HikariCP `maximum-pool-size = 1` instead of leaking `500 IllegalStateException` or pool-size-1 `REQUIRES_NEW` deadlocks when `default_research_tenant` is hidden under V12 FORCE RLS.
+- **Patient Portal Snapshot Re-Verification (`PatientPortalSummaryService.java`)**: Portal summary reads re-verify active user status (`ACTIVE`), active tenant status (`ACTIVE`), active `patient` tenant membership (`ACTIVE`), the single active `patient_user_links` row, and the latest `GRANTED` `PORTAL_SUMMARY_READ` consent state inside the same `ISOLATION_REPEATABLE_READ` read-only projection transaction immediately prior to scalar projection queries (`P0 NEW-2`), eliminating check-then-act race windows.
+- **Frontend Cancellation Normalization (`frontend/src/lib/api/client.ts`)**: `uploadFormData` and `resolveCsrfTokenForUnsafeRequest` fail closed with `ApiClientError(kind: 'aborted', status: null, code: 'REQUEST_ABORTED')` on aborted `AbortSignal` / XHR aborts without cancelling shared `/api/v1/auth/csrf` in-flight fetches, and wrap non-`Error` CSRF rejections as `ApiClientError(kind: 'network', status: null, code: 'CSRF_BOOTSTRAP_FAILED')`.
+- **Structured Telemetry (`TelemetryLog.java`) & Deferred Schema Extensions (`V15+`)**: Backend operational logs emit structured sanitized fields without secret/token leakage; schema-additive QC scalar columns (`qc_rule_profile`, `effective_audio_pct`, `rule_masked_pct`, `zero_pct`, `silence_pct`, `spectral_flatness_mean`, `stream_quality_flag`, `n_seconds_evaluated`) remain explicitly deferred to a future `V15+` migration so `V1`–`V14` remain frozen.

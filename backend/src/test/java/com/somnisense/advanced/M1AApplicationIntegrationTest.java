@@ -207,25 +207,95 @@ class M1AApplicationIntegrationTest {
                 }
             }
 
+            // Without RLS context, somnisense_app direct writes fail closed with SQLSTATE 42501 (V12 FORCE RLS)
+            try {
+                st.execute("INSERT INTO patients (tenant_id, patient_pseudonym, cohort_origin) VALUES ('00000000-0000-4000-8000-000000000001'::uuid, 'ADV_SIM_9998', 'SYNTHETIC_SIM')");
+                throw new AssertionError("V12 FORCE RLS failed to reject un-contexted write");
+            } catch (SQLException expected) {
+                assertThat(expected.getSQLState()).isEqualTo("42501");
+            }
+
             // V1/V3 PostgreSQL CHECK constraints reject bad cohort/pseudonym, sync_slope <= 0, purged_at < ingested_at, bad storage_uri, and offset <= onset
+            // under active V12 tenant/actor RLS context (rolled back cleanly after verification).
+            appConn.setAutoCommit(false);
+            try (var ctxPs = appConn.prepareStatement(
+                    "SELECT set_config('somnisense.tenant_id', '00000000-0000-4000-8000-000000000001', true), "
+                            + "set_config('somnisense.actor_roles', 'ROLE_researcher_analyst', true), "
+                            + "set_config('somnisense.actor_subject', 'owner', true)")) {
+                ctxPs.execute();
+            }
+            UUID checkPatientId;
+            try (var rs = st.executeQuery(
+                    "INSERT INTO patients (tenant_id, patient_pseudonym, cohort_origin) "
+                            + "VALUES ('00000000-0000-4000-8000-000000000001'::uuid, 'ADV_SIM_9997', 'SYNTHETIC_SIM') RETURNING patient_id")) {
+                rs.next();
+                checkPatientId = rs.getObject(1, UUID.class);
+            }
+            UUID checkSessionId;
+            try (var rs = st.executeQuery(
+                    "INSERT INTO recording_sessions (tenant_id, patient_id, owner_subject, lifecycle_status, sync_contract, duration_seconds) "
+                            + "VALUES ('00000000-0000-4000-8000-000000000001'::uuid, '" + checkPatientId + "'::uuid, 'owner', 'CREATED', 'CONTRACT_A_RETROSPECTIVE', 10.0) RETURNING session_id")) {
+                rs.next();
+                checkSessionId = rs.getObject(1, UUID.class);
+            }
+            UUID checkRunId;
+            UUID checkModelId;
+            try (var rs = st.executeQuery("SELECT model_version_id FROM model_versions LIMIT 1")) {
+                rs.next();
+                checkModelId = rs.getObject(1, UUID.class);
+            }
+            UUID leaseTok = UUID.randomUUID();
+            try (var rs = st.executeQuery(
+                    "INSERT INTO prediction_runs (session_id, model_version_id, job_status, calibration_status, sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules, hysteresis_config) "
+                            + "VALUES ('" + checkSessionId + "'::uuid, '" + checkModelId + "'::uuid, 'QUEUED', 'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb) RETURNING run_id")) {
+                rs.next();
+                checkRunId = rs.getObject(1, UUID.class);
+            }
             for (String badSql : new String[]{
-                    "INSERT INTO patients (patient_pseudonym, cohort_origin) VALUES ('ADV_APSAA_9999', 'SYNTHETIC_SIM')",
-                    "INSERT INTO recording_sessions (patient_id, owner_subject, lifecycle_status, sync_contract, sync_slope, duration_seconds) " +
-                            "VALUES (gen_random_uuid(), 'owner', 'CREATED', 'CONTRACT_A_RETROSPECTIVE', 0.0, 10.0)",
-                    "INSERT INTO recording_sessions (patient_id, owner_subject, lifecycle_status, sync_contract, duration_seconds, ingested_at, purged_at) " +
-                            "VALUES (gen_random_uuid(), 'owner', 'ARCHIVED', 'CONTRACT_A_RETROSPECTIVE', 10.0, '2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    "INSERT INTO patients (tenant_id, patient_pseudonym, cohort_origin) VALUES ('00000000-0000-4000-8000-000000000001'::uuid, 'ADV_APSAA_9999', 'SYNTHETIC_SIM')",
+                    "INSERT INTO recording_sessions (tenant_id, patient_id, owner_subject, lifecycle_status, sync_contract, sync_slope, duration_seconds) " +
+                            "VALUES ('00000000-0000-4000-8000-000000000001'::uuid, '" + checkPatientId + "'::uuid, 'owner', 'CREATED', 'CONTRACT_A_RETROSPECTIVE', 0.0, 10.0)",
+                    "INSERT INTO recording_sessions (tenant_id, patient_id, owner_subject, lifecycle_status, sync_contract, duration_seconds, ingested_at, purged_at) " +
+                            "VALUES ('00000000-0000-4000-8000-000000000001'::uuid, '" + checkPatientId + "'::uuid, 'owner', 'ARCHIVED', 'CONTRACT_A_RETROSPECTIVE', 10.0, '2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z')",
                     "INSERT INTO stream_assets (session_id, stream_kind, storage_uri, sha256_hex, byte_size, sample_rate_hz) " +
-                            "VALUES (gen_random_uuid(), 'RAW_AUDIO_WAV', '/abs/escape.wav', repeat('a', 64), 10, 4000)",
-                    "INSERT INTO predicted_event_intervals (run_id, onset_rel_s, offset_rel_s, peak_prob, mean_prob, used_audio_branch) " +
-                            "VALUES (gen_random_uuid(), 20.0, 10.0, 0.8, 0.7, true)"
+                            "VALUES ('" + checkSessionId + "'::uuid, 'RAW_AUDIO_WAV', '/abs/escape.wav', repeat('a', 64), 10, 4000)"
             }) {
+                var sp = appConn.setSavepoint();
                 try {
                     st.execute(badSql);
                     throw new AssertionError("CHECK constraint failed to reject invalid row: " + badSql);
                 } catch (SQLException expected) {
+                    appConn.rollback(sp);
                     assertThat(expected.getSQLState()).isIn("23514", "23503");
                 }
             }
+            // Transition run into active worker claim so V12 RLS + V13 fencing permit testing CHECK constraint offset_rel_s > onset_rel_s
+            try (var cPs = appConn.prepareStatement(
+                    "SELECT set_config('somnisense.actor_roles', 'ROLE_system_worker', true), "
+                            + "set_config('somnisense.worker_lease_token', ?, true), "
+                            + "set_config('somnisense.fencing_generation', '1', true)")) {
+                cPs.setString(1, leaseTok.toString());
+                cPs.execute();
+            }
+            try (var uPs = appConn.prepareStatement(
+                    "UPDATE prediction_runs SET worker_id = 'm1a-worker', worker_lease_token = ?, "
+                            + "claimed_at = clock_timestamp(), lease_expires_at = clock_timestamp() + interval '5 minutes', "
+                            + "heartbeat_at = clock_timestamp(), attempt_count = 1, fencing_generation = 1, job_status = 'INFERRING' "
+                            + "WHERE run_id = ?")) {
+                uPs.setObject(1, leaseTok);
+                uPs.setObject(2, checkRunId);
+                uPs.executeUpdate();
+            }
+            var spInt = appConn.setSavepoint();
+            try {
+                st.execute("INSERT INTO predicted_event_intervals (run_id, onset_rel_s, offset_rel_s, peak_prob, mean_prob, used_audio_branch) "
+                        + "VALUES ('" + checkRunId + "'::uuid, 20.0, 10.0, 0.8, 0.7, true)");
+                throw new AssertionError("CHECK constraint failed to reject offset <= onset");
+            } catch (SQLException expected) {
+                appConn.rollback(spInt);
+                assertThat(expected.getSQLState()).isEqualTo("23514");
+            }
+            appConn.rollback();
         }
     }
 

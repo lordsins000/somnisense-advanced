@@ -13,6 +13,9 @@ import com.somnisense.advanced.domain.PredictionRunEntity;
 import com.somnisense.advanced.repository.ModelVersionRepository;
 import com.somnisense.advanced.repository.PredictionRunRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
+import com.somnisense.advanced.security.DbContextHolder;
+import com.somnisense.advanced.security.DbExecutionContext;
+import com.somnisense.advanced.service.IdentityLifecycleService;
 import com.somnisense.advanced.service.InferenceOrchestrationService;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
@@ -59,8 +62,8 @@ class M1B2InferenceIntegrationTest {
 
     private static final String TEST_INTERNAL_TOKEN = "test-internal-fastapi-secret-token-1234";
     private static final String TEST_MODEL_TAG = "P6B_Hardened6B_DualPath_PlattCal_v1";
-    private static final String TEST_BUNDLE_SHA = "b".repeat(64);
-    private static final String TEST_CAL_SHA = "c".repeat(64);
+    private static final String TEST_BUNDLE_SHA = "8c4b01697e95153748f55a6fc8c93f3fb1b5f14b391fb24a76343fa11eda7358";
+    private static final String TEST_CAL_SHA = "30c8c8a2d3e16862e33d9e3729097e08c47bf70242481c8e56aca9e29fa7fd34";
 
     @TempDir
     static Path tempStorageRoot;
@@ -297,21 +300,27 @@ class M1B2InferenceIntegrationTest {
     @Autowired PredictionRunRepository runRepository;
     @Autowired RecordingSessionRepository sessionRepository;
     @Autowired InferenceOrchestrationService orchestrationService;
+    @Autowired org.springframework.transaction.PlatformTransactionManager txManager;
 
     @BeforeEach
     void ensureActiveModel() {
         inferBehavior.set("NORMAL");
-        if (modelVersionRepository.findByModelTag(TEST_MODEL_TAG).isEmpty()) {
-            modelVersionRepository.save(new ModelVersionEntity(
-                    TEST_MODEL_TAG,
-                    "CausalCNN1D+CausalAudioMelCNN1D+DualPathBoundaryFusion",
-                    DomainEnums.CalibrationKind.platt,
-                    TEST_BUNDLE_SHA,
-                    TEST_CAL_SHA,
-                    "bundles/" + TEST_MODEL_TAG + "/bundle_manifest.json",
-                    true
-            ));
-        }
+        ModelVersionEntity seeded = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "m1b2-setup",
+                        java.util.Set.of("ROLE_researcher_analyst"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> modelVersionRepository.findByModelTag(TEST_MODEL_TAG)
+                                .orElseThrow(() -> new IllegalStateException("Expected Flyway V6 model_versions row: " + TEST_MODEL_TAG)))
+        );
+        assertThat(seeded.getBundleSha256()).isEqualTo(TEST_BUNDLE_SHA);
+        assertThat(seeded.getCalibratorSha256()).isEqualTo(TEST_CAL_SHA);
+        assertThat(seeded.isActiveForResearch()).isTrue();
     }
 
     private String mintToken(String subject, String role) throws Exception {
@@ -484,20 +493,42 @@ class M1B2InferenceIntegrationTest {
         inferBehavior.set("NORMAL");
 
         // Startup orphan recovery marks stale QUEUED/INFERRING run FAILED (ORPHANED_BY_RESTART)
-        PredictionRunEntity orphan = runRepository.save(new PredictionRunEntity(
-                sessionRepository.findById(UUID.fromString(sidFail)).orElseThrow(),
-                modelVersionRepository.findByModelTag(TEST_MODEL_TAG).orElseThrow(),
-                DomainEnums.JobStatus.INFERRING,
-                DomainEnums.CalibrationStatus.CALIBRATED_TRAIN_ONLY,
-                DomainEnums.SyncContract.CONTRACT_A_RETROSPECTIVE,
-                DomainEnums.OperatingRegime.MAXF1,
-                "R6_Composite_Hardened6B",
-                true,
-                TEST_CAL_SHA,
-                "{}"
-        ));
-        orchestrationService.recoverOrphanedRunsOnStartup();
-        PredictionRunEntity recovered = runRepository.findById(orphan.getRunId()).orElseThrow();
+        PredictionRunEntity orphan = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "researcher_edge",
+                        java.util.Set.of("ROLE_system_admin"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> runRepository.save(new PredictionRunEntity(
+                                sessionRepository.findById(UUID.fromString(sidFail)).orElseThrow(),
+                                modelVersionRepository.findByModelTag(TEST_MODEL_TAG).orElseThrow(),
+                                DomainEnums.JobStatus.INFERRING,
+                                DomainEnums.CalibrationStatus.CALIBRATED_TRAIN_ONLY,
+                                DomainEnums.SyncContract.CONTRACT_A_RETROSPECTIVE,
+                                DomainEnums.OperatingRegime.MAXF1,
+                                "R6_Composite_Hardened6B",
+                                true,
+                                TEST_CAL_SHA,
+                                "{}"
+                        )))
+        );
+        orchestrationService.executeIdempotentRecoveryPass();
+        PredictionRunEntity recovered = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "researcher_edge",
+                        java.util.Set.of("ROLE_researcher_analyst"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> runRepository.findById(orphan.getRunId()).orElseThrow())
+        );
         assertThat(recovered.getJobStatus()).isEqualTo(DomainEnums.JobStatus.FAILED);
         assertThat(recovered.getErrorCode()).isEqualTo("ORPHANED_BY_RESTART");
 

@@ -772,37 +772,15 @@ public class IdentityLifecycleService {
         return created;
     }
 
-    @Transactional(readOnly = true)
     public TenantEntity resolveActiveTenantForSessionWrite(Authentication actorAuth, UUID requestedTenantId) {
-        TenantEntity tenant = (requestedTenantId == null)
-                ? getDefaultResearchTenant()
-                : tenantRepository.findById(requestedTenantId)
-                        .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("TENANT_NOT_FOUND", "Requested tenant not found."));
-        if (tenant.getTenantStatus() != DomainEnums.TenantStatus.ACTIVE) {
-            throw denyGovernance(
-                    actorAuth,
-                    "SESSION_CREATE",
-                    "tenant:" + tenant.getTenantId(),
-                    HttpStatus.CONFLICT,
-                    "TENANT_SUSPENDED",
-                    "Target tenant is suspended."
-            );
-        }
-        ResolvedActorIdentity actorId = extractIdentity(actorAuth);
-        UserEntity actor = userRepository.findByOidcIssuerAndOidcSubject(actorId.issuer(), actorId.subject())
-                .orElseThrow(() -> new ApiExceptions.InvalidRequestException("USER_NOT_FOUND", "Actor user record not found."));
-        if (!membershipRepository.existsByTenant_TenantIdAndUser_UserIdAndTenantRoleAndMembershipStatus(
-                tenant.getTenantId(), actor.getUserId(), DomainEnums.TenantRole.researcher_analyst, DomainEnums.MembershipStatus.ACTIVE)) {
-            throw denyGovernance(
-                    actorAuth,
-                    "SESSION_CREATE",
-                    "tenant:" + tenant.getTenantId(),
-                    HttpStatus.FORBIDDEN,
-                    "TENANT_MEMBERSHIP_REQUIRED",
-                    "Actor must hold an ACTIVE researcher_analyst membership in the requested tenant."
-            );
-        }
-        return tenant;
+        return resolveActiveTenantForWrite(
+                actorAuth,
+                requestedTenantId,
+                false,
+                "SESSION_CREATE",
+                false,
+                "Actor must hold an ACTIVE researcher_analyst membership in the requested tenant."
+        );
     }
 
     public UserEntity requireEligibleReviewerInTenant(
@@ -1114,10 +1092,32 @@ public class IdentityLifecycleService {
     }
 
     public TenantEntity resolveActiveTenantForPatientWrite(Authentication actorAuth, UUID requestedTenantId) {
+        return resolveActiveTenantForWrite(
+                actorAuth,
+                requestedTenantId,
+                true,
+                "PATIENT_CREATE",
+                true,
+                "Actor must hold an ACTIVE researcher_analyst membership in the requested tenant or system_admin."
+        );
+    }
+
+    /**
+     * Resolves and authorizes the target tenant in a read-only transaction before yielding the
+     * JDBC connection so any deferred DENY audit executes non-overlapping under pool size 1.
+     */
+    private TenantEntity resolveActiveTenantForWrite(
+            Authentication actorAuth,
+            UUID requestedTenantId,
+            boolean fallbackToContextTenant,
+            String auditAction,
+            boolean allowSystemAdmin,
+            String membershipDeniedMessage
+    ) {
         try {
             return inReadTx(() -> {
                 UUID effectiveRequested = requestedTenantId;
-                if (effectiveRequested == null) {
+                if (effectiveRequested == null && fallbackToContextTenant) {
                     DbExecutionContext ctx = DbContextHolder.get();
                     if (ctx != null && ctx.tenantId() != null) {
                         try {
@@ -1127,12 +1127,19 @@ public class IdentityLifecycleService {
                     }
                 }
                 TenantEntity tenant = (effectiveRequested == null)
-                        ? getDefaultResearchTenant()
+                        ? tenantRepository.findByTenantSlug(DEFAULT_RESEARCH_TENANT_SLUG)
+                                .orElseThrow(() -> new DeferredDenyAuditException(
+                                        auditAction,
+                                        "tenant:" + DEFAULT_RESEARCH_TENANT_ID,
+                                        HttpStatus.FORBIDDEN,
+                                        "TENANT_MEMBERSHIP_REQUIRED",
+                                        membershipDeniedMessage
+                                ))
                         : tenantRepository.findById(effectiveRequested)
                                 .orElseThrow(() -> new ApiExceptions.ResourceNotFoundException("TENANT_NOT_FOUND", "Requested tenant not found."));
                 if (tenant.getTenantStatus() != DomainEnums.TenantStatus.ACTIVE) {
                     throw new DeferredDenyAuditException(
-                            "PATIENT_CREATE",
+                            auditAction,
                             "tenant:" + tenant.getTenantId(),
                             HttpStatus.CONFLICT,
                             "TENANT_SUSPENDED",
@@ -1142,16 +1149,17 @@ public class IdentityLifecycleService {
                 ResolvedActorIdentity actorId = extractIdentity(actorAuth);
                 UserEntity actor = userRepository.findByOidcIssuerAndOidcSubject(actorId.issuer(), actorId.subject())
                         .orElseThrow(() -> new ApiExceptions.InvalidRequestException("USER_NOT_FOUND", "Actor user record not found."));
-                boolean isAdmin = platformRoleRepository.existsByUser_UserIdAndRoleName(actor.getUserId(), DomainEnums.PlatformRoleName.system_admin);
+                boolean isAdmin = allowSystemAdmin
+                        && platformRoleRepository.existsByUser_UserIdAndRoleName(actor.getUserId(), DomainEnums.PlatformRoleName.system_admin);
                 boolean isResearcher = membershipRepository.existsByTenant_TenantIdAndUser_UserIdAndTenantRoleAndMembershipStatus(
                         tenant.getTenantId(), actor.getUserId(), DomainEnums.TenantRole.researcher_analyst, DomainEnums.MembershipStatus.ACTIVE);
                 if (!isAdmin && !isResearcher) {
                     throw new DeferredDenyAuditException(
-                            "PATIENT_CREATE",
+                            auditAction,
                             "tenant:" + tenant.getTenantId(),
                             HttpStatus.FORBIDDEN,
                             "TENANT_MEMBERSHIP_REQUIRED",
-                            "Actor must hold an ACTIVE researcher_analyst membership in the requested tenant or system_admin."
+                            membershipDeniedMessage
                     );
                 }
                 return tenant;

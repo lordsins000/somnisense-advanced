@@ -39,7 +39,7 @@ export function PlannedModulePage({ item }: PlannedModulePageProps) {
       <EmptyState
         icon={<Wrench className="size-5" />}
         badge={<Badge variant="info" mono>{item.targetMilestone}</Badge>}
-        title={`${item.label} is not yet connected in M1-D0`}
+        title={`${item.label} is not yet connected`}
         description="This workspace area is intentionally disabled while backend integration and interactive scientific visualizations are staged for upcoming milestones. No placeholder API calls or fabricated telemetry are loaded here."
         action={
           <Button asChild variant="outline" size="md">

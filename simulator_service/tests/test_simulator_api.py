@@ -628,3 +628,44 @@ def test_c03_actor_subject_255_length_alignment_and_url_encoding(tmp_path: Path)
             f"/internal/v1/playbacks/{pid_dummy}?session_id={sid}&actor_subject=%20%20%20",
             headers=_headers(),
         ).status_code == 422
+
+
+def test_affine_sync_bounds_enforced_at_inspect_and_init(tmp_path: Path) -> None:
+    sid = uuid.uuid4()
+    wav_key, wav_sha, _, csv_key, csv_sha = _setup_session_files(tmp_path, sid)
+    settings = SimulatorServiceSettings(storage_root=tmp_path, simulator_service_token=_TOKEN)
+    app = create_app(settings)
+
+    base = {
+        "session_id": str(sid),
+        "provenance": "SYNTHETIC_FIXTURE",
+        "sync_contract": "CONTRACT_A_RETROSPECTIVE",
+        "duration_seconds": 10.0,
+        "audio": {"storage_key": wav_key, "sha256_hex": wav_sha},
+        "spo2": {"storage_key": csv_key, "sha256_hex": csv_sha},
+    }
+    with TestClient(app) as client:
+        for bad_slope in [0.0, 0.05, 10.05]:
+            r = client.post(
+                "/internal/v1/inspect",
+                headers=_headers(),
+                json={**base, "sync_slope": bad_slope, "sync_intercept_s": 0.0},
+            )
+            assert r.status_code == 400
+            assert r.json()["error_code"] == "INVALID_SYNC_PARAMS"
+
+        for bad_intercept in [-172_800.1, 172_800.1]:
+            r = client.post(
+                "/internal/v1/playbacks",
+                headers=_headers(),
+                json={
+                    **base,
+                    "finalized": True,
+                    "finalized_at": datetime.now(timezone.utc).isoformat(),
+                    "actor_subject": "researcher_bounds",
+                    "sync_slope": 1.0,
+                    "sync_intercept_s": bad_intercept,
+                },
+            )
+            assert r.status_code == 400
+            assert r.json()["error_code"] == "INVALID_SYNC_PARAMS"

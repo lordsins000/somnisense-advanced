@@ -89,7 +89,7 @@ function GatewayVerificationCard() {
             </CardDescription>
           </div>
           <Badge variant="info" mono>
-            M1-D1 Foundation
+            Workstation Edge
           </Badge>
         </div>
       </CardHeader>
@@ -116,9 +116,15 @@ function GatewayVerificationCard() {
               variant="primary"
               size="sm"
               leftIcon={<KeyRound className="size-3.5" />}
-              onClick={() => setAuthDialogOpen(true)}
+              onClick={() => {
+                if (auth.authMode === 'bff-oidc') {
+                  auth.signInWithOidc();
+                } else {
+                  setAuthDialogOpen(true);
+                }
+              }}
             >
-              Sign In ({auth.authMode === 'local-dev' ? 'Local Dev Auth' : 'OIDC'})
+              {auth.authMode === 'bff-oidc' ? 'Sign In with SSO' : 'Sign In (Local Dev Auth)'}
             </Button>
           ) : (
             <Button
@@ -220,7 +226,7 @@ export function OverviewPage() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status="active" label="M1-D0 Foundation Active" />
+              <StatusBadge status="active" label="Workstation Operational" />
               <StatusBadge status="warning" />
             </div>
             <h1
@@ -297,8 +303,8 @@ export function OverviewPage() {
           <CardHeader>
             <CardTitle id="modules-heading">Workspace Module Readiness</CardTitle>
             <CardDescription>
-              M1-D0 establishes the shell and design system. Unimplemented workflows remain cleanly
-              isolated until their scheduled integration milestones.
+              All 11 workspace modules route to live Spring Boot <code className="font-mono">/api/v1</code> endpoints
+              with tenant-scoped PostgreSQL authorization and zero fabricated telemetry.
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
@@ -352,7 +358,7 @@ export function OverviewPage() {
 
         <Card as="section" aria-labelledby="guardrails-heading">
           <CardHeader>
-            <CardTitle id="guardrails-heading">M1-D0 / D1 Boundaries</CardTitle>
+            <CardTitle id="guardrails-heading">Security &amp; State Boundaries</CardTitle>
             <CardDescription>Design system, accessibility, and authentication posture.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 text-xs text-ink-secondary">

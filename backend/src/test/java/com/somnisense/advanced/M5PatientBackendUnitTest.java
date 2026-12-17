@@ -19,7 +19,10 @@ import com.somnisense.advanced.repository.PatientRepository;
 import com.somnisense.advanced.repository.PatientUserLinkRepository;
 import com.somnisense.advanced.repository.PredictionRunRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
+import com.somnisense.advanced.repository.TenantMembershipRepository;
 import com.somnisense.advanced.repository.TenantPatientLinkRepository;
+import com.somnisense.advanced.repository.TenantRepository;
+import com.somnisense.advanced.repository.UserRepository;
 import com.somnisense.advanced.security.DbContextHolder;
 import com.somnisense.advanced.security.DbExecutionContext;
 import com.somnisense.advanced.service.AuditService;
@@ -157,12 +160,16 @@ class M5PatientBackendUnitTest {
         PatientRepository patientRepo = mock(PatientRepository.class);
         RecordingSessionRepository sessionRepo = mock(RecordingSessionRepository.class);
         PredictionRunRepository runRepo = mock(PredictionRunRepository.class);
+        UserRepository userRepo = mock(UserRepository.class);
+        TenantRepository tenantRepo = mock(TenantRepository.class);
+        TenantMembershipRepository membershipRepo = mock(TenantMembershipRepository.class);
         AuditService audit = mock(AuditService.class);
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
 
         PatientPortalSummaryService service = new PatientPortalSummaryService(
-                consentService, consentRepo, patientRepo, sessionRepo, runRepo, audit, txManager);
+                consentService, consentRepo, patientRepo, sessionRepo, runRepo,
+                userRepo, tenantRepo, membershipRepo, audit, txManager);
 
         UUID tenantId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
@@ -173,6 +180,13 @@ class M5PatientBackendUnitTest {
         UserEntity patUser = new UserEntity("somnisense-local-dev", "pat-1", "Patient 1", DomainEnums.AccountStatus.ACTIVE);
         ReflectionTestUtils.setField(patUser, "userId", userId);
         when(consentService.requireActivePortalUser(patAuth)).thenReturn(patUser);
+        when(userRepo.findById(userId)).thenReturn(Optional.of(patUser));
+        com.somnisense.advanced.domain.TenantEntity tenant = new com.somnisense.advanced.domain.TenantEntity("default_research", "Default");
+        ReflectionTestUtils.setField(tenant, "tenantId", tenantId);
+        when(tenantRepo.findById(tenantId)).thenReturn(Optional.of(tenant));
+        when(membershipRepo.existsByTenant_TenantIdAndUser_UserIdAndTenantRoleAndMembershipStatus(
+                tenantId, userId, DomainEnums.TenantRole.patient, DomainEnums.MembershipStatus.ACTIVE))
+                .thenReturn(true);
 
         PatientUserLinkRepository.ActiveLinkView linkView = mock(PatientUserLinkRepository.ActiveLinkView.class);
         when(linkView.getPatientId()).thenReturn(patientId);

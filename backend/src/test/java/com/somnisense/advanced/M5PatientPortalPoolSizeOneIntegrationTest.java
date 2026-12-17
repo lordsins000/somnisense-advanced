@@ -1,10 +1,30 @@
 package com.somnisense.advanced;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.somnisense.advanced.domain.DomainEnums;
+import com.somnisense.advanced.security.DbContextHolder;
+import com.somnisense.advanced.security.DbExecutionContext;
+import com.somnisense.advanced.service.IdentityLifecycleService;
+import com.somnisense.advanced.service.PatientRegistryService;
+import com.somnisense.advanced.service.SessionService;
+import com.somnisense.advanced.web.ApiDtos;
+import com.somnisense.advanced.web.ApiExceptions;
+import java.util.List;
+import java.util.Set;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -86,6 +106,10 @@ class M5PatientPortalPoolSizeOneIntegrationTest {
 
     @Autowired MockMvc mockMvc;
     @Autowired ObjectMapper objectMapper;
+    @Autowired JdbcTemplate jdbcTemplate;
+    @Autowired PlatformTransactionManager txManager;
+    @Autowired SessionService sessionService;
+    @Autowired PatientRegistryService patientRegistryService;
 
     @Test
     void allowAndDenyPathsDoNotDeadlockUnderHikariPoolSizeOne() throws Exception {
@@ -143,6 +167,137 @@ class M5PatientPortalPoolSizeOneIntegrationTest {
                         .header("Authorization", "Bearer " + patJwt))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.effectiveStatus").value("WITHDRAWN"));
+    }
+
+    @Test
+    void sessionAndPatientTenantResolutionDenyAuditsDoNotDeadlockUnderPoolSizeOne() throws Exception {
+        String adminJwt = mintLocalToken("m5p1_t_admin", "system_admin");
+        String revokedResJwt = mintLocalToken("m5p1_t_revoked_res", "researcher_analyst");
+        String activeResJwt = mintLocalToken("m5p1_t_active_res", "researcher_analyst");
+        UUID revokedResUserId = fetchMeUserId(revokedResJwt);
+        UUID activeResUserId = fetchMeUserId(activeResJwt);
+
+        // Create second tenant (suspended) + third active tenant (without membership for activeResJwt)
+        MvcResult suspendedTenantRes = mockMvc.perform(post("/api/v1/admin/tenants")
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tenantSlug\":\"pool1_susp_tenant\",\"displayName\":\"Pool1 Suspended\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String suspendedTenantId = objectMapper.readTree(suspendedTenantRes.getResponse().getContentAsString())
+                .get("tenantId").asText();
+        DbContextHolder.runWithContextVoid(
+                DbExecutionContext.authenticatedUser(null, UUID.randomUUID(), "m5p1_t_admin", Set.of("ROLE_system_admin"), null, null),
+                () -> new TransactionTemplate(txManager).executeWithoutResult(status ->
+                        jdbcTemplate.update(
+                                "UPDATE tenants SET tenant_status = 'SUSPENDED' WHERE tenant_id = ?",
+                                UUID.fromString(suspendedTenantId)))
+        );
+
+        MvcResult otherTenantRes = mockMvc.perform(post("/api/v1/admin/tenants")
+                        .header("Authorization", "Bearer " + adminJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tenantSlug\":\"pool1_other_tenant\",\"displayName\":\"Pool1 Other\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String otherTenantId = objectMapper.readTree(otherTenantRes.getResponse().getContentAsString())
+                .get("tenantId").asText();
+
+        // Revoke default_research_tenant membership from revokedResJwt -> omits X-Tenant-ID on both session & patient writes
+        mockMvc.perform(delete("/api/v1/admin/tenants/" + IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID
+                        + "/memberships/" + revokedResUserId + "/researcher_analyst")
+                        .header("Authorization", "Bearer " + adminJwt))
+                .andExpect(status().isNoContent());
+
+        String sessionBody = """
+                {"patientPseudonym":"ADV_APSAA_4201","cohortOrigin":"APSAA_V2",
+                "syncContract":"CONTRACT_A_RETROSPECTIVE","syncSlope":1.0,"syncInterceptS":0.0,"durationSeconds":60}
+                """;
+        String patientBody = """
+                {"patientPseudonym":"ADV_APSAA_4202","cohortOrigin":"APSAA_V2"}
+                """;
+
+        mockMvc.perform(post("/api/v1/sessions")
+                        .header("Authorization", "Bearer " + revokedResJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(sessionBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("TENANT_MEMBERSHIP_REQUIRED"));
+
+        mockMvc.perform(post("/api/v1/patients")
+                        .header("Authorization", "Bearer " + revokedResJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(patientBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("TENANT_MEMBERSHIP_REQUIRED"));
+
+        // HTTP X-Tenant-ID for non-member/suspended tenant is blocked at the lifecycle/security boundary (403)
+        mockMvc.perform(post("/api/v1/sessions")
+                        .header("Authorization", "Bearer " + activeResJwt)
+                        .header("X-Tenant-ID", otherTenantId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(sessionBody))
+                .andExpect(status().isForbidden());
+
+        // Service-level explicit tenant resolution (non-member 403 & suspended 409) also runs DENY audit cleanly on pool size 1
+        var activeResAuth = new UsernamePasswordAuthenticationToken(
+                "m5p1_t_active_res", "n/a", List.of(new SimpleGrantedAuthority("ROLE_researcher_analyst")));
+        var sessionReq = new ApiDtos.CreateSessionRequest(
+                "ADV_APSAA_4203",
+                DomainEnums.CohortOrigin.APSAA_V2,
+                DomainEnums.SyncContract.CONTRACT_A_RETROSPECTIVE,
+                1.0,
+                0.0,
+                60.0
+        );
+        var patientReq = new ApiDtos.CreatePatientRequest("ADV_APSAA_4204", DomainEnums.CohortOrigin.APSAA_V2);
+
+        UUID otherTid = UUID.fromString(otherTenantId);
+        UUID suspTid = UUID.fromString(suspendedTenantId);
+
+        assertThatThrownBy(() -> DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(otherTid, activeResUserId, "m5p1_t_active_res", Set.of("ROLE_researcher_analyst"), null, null),
+                () -> sessionService.createSession(sessionReq, activeResAuth, otherTid)))
+                .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                .isEqualTo("TENANT_MEMBERSHIP_REQUIRED");
+
+        assertThatThrownBy(() -> DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(suspTid, activeResUserId, "m5p1_t_active_res", Set.of("ROLE_researcher_analyst"), null, null),
+                () -> sessionService.createSession(sessionReq, activeResAuth, suspTid)))
+                .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                .isEqualTo("TENANT_SUSPENDED");
+
+        assertThatThrownBy(() -> DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(suspTid, activeResUserId, "m5p1_t_active_res", Set.of("ROLE_researcher_analyst"), null, null),
+                () -> patientRegistryService.createPatient(patientReq, suspTid, activeResAuth)))
+                .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                .extracting(ex -> ((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                .isEqualTo("TENANT_SUSPENDED");
+
+        // Valid session creation succeeds right afterward on the same pool size 1 connection
+        mockMvc.perform(post("/api/v1/sessions")
+                        .header("Authorization", "Bearer " + activeResJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(sessionBody))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.patientPseudonym").value("ADV_APSAA_4201"));
+
+        // Verify DENY audits were durably committed across both SESSION_CREATE and PATIENT_CREATE without deadlock
+        MvcResult auditRevokedRes = mockMvc.perform(get("/api/v1/audit-logs?actorSubject=m5p1_t_revoked_res")
+                        .header("Authorization", "Bearer " + adminJwt))
+                .andExpect(status().isOk())
+                .andReturn();
+        String auditRevokedJson = auditRevokedRes.getResponse().getContentAsString();
+        assertThat(auditRevokedJson).contains("SESSION_CREATE").contains("PATIENT_CREATE").contains("DENY");
+
+        MvcResult auditSuspendedRes = mockMvc.perform(get("/api/v1/audit-logs?actorSubject=m5p1_t_active_res")
+                        .header("Authorization", "Bearer " + adminJwt))
+                .andExpect(status().isOk())
+                .andReturn();
+        String auditSuspendedJson = auditSuspendedRes.getResponse().getContentAsString();
+        assertThat(auditSuspendedJson).contains("SESSION_CREATE").contains("PATIENT_CREATE").contains("DENY");
     }
 
     private String mintLocalToken(String subject, String role) throws Exception {

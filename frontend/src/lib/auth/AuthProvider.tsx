@@ -141,6 +141,15 @@ export function AuthProvider({
     [expiryTimer, queryClient, tenantStore, tokenStore],
   );
 
+  const resolvedMode = useMemo(() => {
+    if (adapterOverride) {
+      return adapterOverride.mode;
+    }
+    return initialMode
+      ? (!import.meta.env.DEV && initialMode === 'local-dev' ? resolveAuthMode() : initialMode)
+      : resolveAuthMode();
+  }, [adapterOverride, initialMode]);
+
   const apiClient = useMemo(
     () =>
       new ApiClient({
@@ -148,25 +157,23 @@ export function AuthProvider({
         isTokenExpired: () => tokenStore.isExpired(),
         onUnauthorized: (reason) => invalidateSession(reason),
         getActiveTenantId: () => tenantStore.get(),
+        shouldRefreshMissingCsrfCookie: () => resolvedMode === 'bff-oidc',
       }),
-    [invalidateSession, tenantStore, tokenStore],
+    [invalidateSession, resolvedMode, tenantStore, tokenStore],
   );
 
   const adapter = useMemo<AuthAdapter>(() => {
     if (adapterOverride) {
       return adapterOverride;
     }
-    const mode = initialMode
-      ? (!import.meta.env.DEV && initialMode === 'local-dev' ? resolveAuthMode() : initialMode)
-      : resolveAuthMode();
-    if (mode === 'local-dev') {
+    if (resolvedMode === 'local-dev') {
       return createLocalDevAuthAdapter(apiClient);
     }
-    if (mode === 'bff-oidc') {
+    if (resolvedMode === 'bff-oidc') {
       return createBffOidcAuthAdapter(apiClient);
     }
     return createOidcUnconfiguredAdapter();
-  }, [adapterOverride, apiClient, initialMode]);
+  }, [adapterOverride, apiClient, resolvedMode]);
 
   useEffect(() => {
     if (!adapter.loadCurrentSession) {
@@ -192,9 +199,24 @@ export function AuthProvider({
           return;
         }
         setSession(null);
-        setStatus('unauthenticated');
-        if (err instanceof ApiClientError && err.status !== 401) {
+        if (err instanceof ApiClientError && err.status === 401) {
+          setStatus('unauthenticated');
+          return;
+        }
+        setStatus('error');
+        if (err instanceof ApiClientError) {
           setError(err);
+        } else {
+          setError(
+            new ApiClientError({
+              kind: 'network',
+              status: null,
+              code: 'AUTH_BOOTSTRAP_ERROR',
+              title: 'Authentication Bootstrap Failed',
+              message: 'Unable to verify authentication session with the backend gateway.',
+              retryable: true,
+            }),
+          );
         }
       });
     return () => {

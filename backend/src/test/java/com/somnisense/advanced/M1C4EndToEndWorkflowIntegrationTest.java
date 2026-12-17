@@ -15,6 +15,9 @@ import com.somnisense.advanced.repository.AuditLogRepository;
 import com.somnisense.advanced.repository.PredictionRunRepository;
 import com.somnisense.advanced.repository.RecordingSessionRepository;
 import com.somnisense.advanced.repository.SignalQualityAssessmentRepository;
+import com.somnisense.advanced.security.DbContextHolder;
+import com.somnisense.advanced.security.DbExecutionContext;
+import com.somnisense.advanced.service.IdentityLifecycleService;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -32,10 +35,12 @@ import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +60,7 @@ import tools.jackson.databind.ObjectMapper;
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("local")
+@Tag("real-runtime")
 class M1C4EndToEndWorkflowIntegrationTest {
 
     private static final String TEST_SIM_TOKEN = "test-m1c4-simulator-secret-token-8091";
@@ -96,7 +102,7 @@ class M1C4EndToEndWorkflowIntegrationTest {
         simulatorProcess = startSimulatorProcess(simPort);
         inferenceProcess = startInferenceProcess(infPort);
         waitForHealth(simPort, "/internal/v1/health", TEST_SIM_TOKEN);
-        waitForHealth(infPort, "/internal/v1/health", TEST_INF_TOKEN);
+        waitForHealth(infPort, "/internal/v1/readiness", TEST_INF_TOKEN);
     }
 
     @AfterAll
@@ -115,9 +121,47 @@ class M1C4EndToEndWorkflowIntegrationTest {
         }
     }
 
+    private static Path resolvePythonExecutable(Path repoRoot, String serviceDir) {
+        String envOverride = System.getenv("SOMNISENSE_PYTHON_EXE");
+        if (envOverride != null && !envOverride.isBlank() && Files.isRegularFile(Path.of(envOverride.trim()))) {
+            return Path.of(envOverride.trim());
+        }
+        boolean isWindows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        for (String relDir : new String[]{serviceDir, "inference_service", "simulator_service", ""}) {
+            Path base = relDir.isEmpty() ? repoRoot.resolve(".venv") : repoRoot.resolve(relDir).resolve(".venv");
+            Path candidate = isWindows
+                    ? base.resolve("Scripts").resolve("python.exe")
+                    : base.resolve("bin").resolve("python");
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        return Path.of(isWindows ? "python" : "python3");
+    }
+
+    private static String resolveRuntimeBundlesRoot() {
+        String prop = System.getProperty("somnisense.runtime.bundles.root");
+        String configured = (prop != null && !prop.isBlank())
+                ? prop.trim()
+                : System.getenv("SOMNISENSE_RUNTIME_BUNDLES_ROOT");
+        if (configured == null || configured.isBlank()) {
+            throw new IllegalStateException(
+                    "Explicit frozen M1 runtime bundles directory is required for @Tag(\"real-runtime\") tests: "
+                            + "set -Dsomnisense.runtime.bundles.root=<path> or SOMNISENSE_RUNTIME_BUNDLES_ROOT=<path>.");
+        }
+        Path root = Path.of(configured.trim());
+        Path manifest = root.resolve("P6B_Hardened6B_DualPath_PlattCal_v1").resolve("bundle_manifest.json");
+        if (!Files.isDirectory(root) || !Files.isRegularFile(manifest)) {
+            throw new IllegalStateException(
+                    "Configured runtime bundles directory is missing P6B_Hardened6B_DualPath_PlattCal_v1/bundle_manifest.json: "
+                            + root);
+        }
+        return root.toString();
+    }
+
     private static Process startSimulatorProcess(int port) throws IOException {
         Path repoRoot = Path.of("").toAbsolutePath().getParent();
-        Path pyExe = repoRoot.resolve("inference_service").resolve(".venv").resolve("Scripts").resolve("python.exe");
+        Path pyExe = resolvePythonExecutable(repoRoot, "simulator_service");
         String pythonPath = repoRoot.resolve("simulator_service") + System.getProperty("path.separator") + repoRoot.resolve("simulator");
         ProcessBuilder pb = new ProcessBuilder(
                 pyExe.toString(),
@@ -126,6 +170,7 @@ class M1C4EndToEndWorkflowIntegrationTest {
                 "--factory",
                 "--host", "127.0.0.1",
                 "--port", String.valueOf(port),
+                "--workers", "1",
                 "--no-access-log"
         );
         pb.directory(repoRoot.toFile());
@@ -142,20 +187,22 @@ class M1C4EndToEndWorkflowIntegrationTest {
 
     private static Process startInferenceProcess(int port) throws IOException {
         Path repoRoot = Path.of("").toAbsolutePath().getParent();
-        Path pyExe = repoRoot.resolve("inference_service").resolve(".venv").resolve("Scripts").resolve("python.exe");
+        Path pyExe = resolvePythonExecutable(repoRoot, "inference_service");
         String pythonPath = repoRoot.resolve("inference_service") + System.getProperty("path.separator") + repoRoot.resolve("src");
+        String bundlesRoot = resolveRuntimeBundlesRoot();
         ProcessBuilder pb = new ProcessBuilder(
                 pyExe.toString(),
                 "-m", "uvicorn",
                 "somnisense_inference.main:create_app",
                 "--factory",
                 "--host", "127.0.0.1",
-                "--port", String.valueOf(port)
+                "--port", String.valueOf(port),
+                "--workers", "1"
         );
         pb.directory(repoRoot.toFile());
         pb.environment().put("PYTHONPATH", pythonPath);
         pb.environment().put("SOMNISENSE_STORAGE_ROOT", tempStorageRoot.toAbsolutePath().toString());
-        pb.environment().put("SOMNISENSE_RUNTIME_BUNDLES_ROOT", "I:\\SOMNISENSE_ADVANCED_DATA\\runtime_bundles");
+        pb.environment().put("SOMNISENSE_RUNTIME_BUNDLES_ROOT", bundlesRoot);
         pb.environment().put("SOMNISENSE_ACTIVE_BUNDLE_ID", "P6B_Hardened6B_DualPath_PlattCal_v1");
         pb.environment().put("SOMNISENSE_HOST", "127.0.0.1");
         pb.environment().put("SOMNISENSE_PORT", String.valueOf(port));
@@ -217,6 +264,7 @@ class M1C4EndToEndWorkflowIntegrationTest {
     @Autowired RecordingSessionRepository sessionRepository;
     @Autowired AuditLogRepository auditLogRepository;
     @Autowired DataSource dataSource;
+    @Autowired org.springframework.transaction.PlatformTransactionManager txManager;
 
     @Test
     void fullRealCrossServiceWorkflowCleanAbstainedPartialModalityAndTamperGates() throws Exception {
@@ -353,9 +401,20 @@ class M1C4EndToEndWorkflowIntegrationTest {
                 .andExpect(jsonPath("$.nPoints").value(20));
 
         // Corrupt output .npz artifact -> timeline endpoint MUST fail closed with STORAGE_CHECKSUM_MISMATCH
-        String outputNpzKey = runRepository.findById(UUID.fromString(runId))
-                .orElseThrow()
-                .getOutputNpzKey();
+        String outputNpzKey = DbContextHolder.runWithContext(
+                DbExecutionContext.authenticatedUser(
+                        IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                        null,
+                        "researcher_c4_a",
+                        Set.of("ROLE_researcher_analyst"),
+                        null,
+                        null
+                ),
+                () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> runRepository.findById(UUID.fromString(runId))
+                                .orElseThrow()
+                                .getOutputNpzKey())
+        );
         assertThat(outputNpzKey).isNotBlank();
         Path npzPath = tempStorageRoot.resolve(outputNpzKey);
         byte[] npzBytes = Files.readAllBytes(npzPath);
@@ -468,20 +527,43 @@ class M1C4EndToEndWorkflowIntegrationTest {
             assertThat(failedRun.get("jobStatus").asString()).isEqualTo("FAILED");
             assertThat(failedRun.get("errorCode").asString()).isEqualTo("INFERENCE_SERVICE_UNREACHABLE_OR_TIMEOUT");
 
-            PredictionRunEntity entity = runRepository.findById(UUID.fromString(runId)).orElseThrow();
+            PredictionRunEntity entity = DbContextHolder.runWithContext(
+                    DbExecutionContext.authenticatedUser(
+                            IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                            null,
+                            "researcher_c4_down",
+                            Set.of("ROLE_researcher_analyst"),
+                            null,
+                            null
+                    ),
+                    () -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                            .execute(s -> runRepository.findById(UUID.fromString(runId)).orElseThrow())
+            );
             assertThat(entity.getOutputNpzKey()).isNull();
         } finally {
             inferenceProcess = startInferenceProcess(infPort);
-            waitForHealth(infPort, "/internal/v1/health", TEST_INF_TOKEN);
+            waitForHealth(infPort, "/internal/v1/readiness", TEST_INF_TOKEN);
         }
 
-        // Retry after recovery on the same session succeeds cleanly
+        // Terminal run failure transitions the sole-run session to FAILED cleanly; verify same-session retry rejects 409 SESSION_NOT_ELIGIBLE
+        // while a fresh session succeeds cleanly after :8090 recovery
+        mockMvc.perform(post("/api/v1/sessions/" + sid + "/runs").header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SESSION_NOT_ELIGIBLE"));
+
+        String sidRecovered = createSession(token, "ADV_SIM_8406", "SYNTHETIC_SIM", "CONTRACT_A_RETROSPECTIVE", 20.0);
+        uploadStream(token, sidRecovered, "RAW_AUDIO_WAV", "w.wav", buildHarmonicWavPcm16(4000, 20));
+        uploadStream(token, sidRecovered, "SPO2_1HZ_CSV", "s.csv", buildSpo2Csv(20, false, false));
+        mockMvc.perform(post("/api/v1/sessions/" + sidRecovered + "/finalize").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/sessions/" + sidRecovered + "/quality-check").header("Authorization", "Bearer " + token))
+                .andExpect(status().isCreated());
         String retryRunId = objectMapper.readTree(
-                mockMvc.perform(post("/api/v1/sessions/" + sid + "/runs").header("Authorization", "Bearer " + token))
+                mockMvc.perform(post("/api/v1/sessions/" + sidRecovered + "/runs").header("Authorization", "Bearer " + token))
                         .andExpect(status().isAccepted())
                         .andReturn().getResponse().getContentAsString()
         ).get("runId").asString();
-        JsonNode retryRun = pollRunUntilTerminal(token, sid, retryRunId);
+        JsonNode retryRun = pollRunUntilTerminal(token, sidRecovered, retryRunId);
         assertThat(retryRun.get("jobStatus").asString()).isEqualTo("COMPLETED");
         assertThat(retryRun.get("errorCode").isNull()).isTrue();
     }
@@ -545,7 +627,12 @@ class M1C4EndToEndWorkflowIntegrationTest {
                 "/api/v1/sessions/" + sidRealAudio + "/runs/" + audioOnlyRunId + "/timeline"
         }) {
             mockMvc.perform(get(readPath).header("Authorization", "Bearer " + assignedReviewer)).andExpect(status().isOk());
-            mockMvc.perform(get(readPath).header("Authorization", "Bearer " + admin)).andExpect(status().isOk());
+            // D2: system_admin without active X-Tenant-ID receives 404 under FORCE RLS; explicit X-Tenant-ID grants tenant-scoped read
+            mockMvc.perform(get(readPath).header("Authorization", "Bearer " + admin)).andExpect(status().isNotFound());
+            mockMvc.perform(get(readPath)
+                            .header("Authorization", "Bearer " + admin)
+                            .header("X-Tenant-ID", IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID.toString()))
+                    .andExpect(status().isOk());
             mockMvc.perform(get(readPath).header("Authorization", "Bearer " + unassignedReviewer)).andExpect(status().isForbidden());
             mockMvc.perform(get(readPath).header("Authorization", "Bearer " + tokenB)).andExpect(status().isForbidden());
         }
@@ -597,15 +684,33 @@ class M1C4EndToEndWorkflowIntegrationTest {
         mockMvc.perform(post("/api/v1/sessions/" + sidPostQcTamper + "/runs").header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.errorCode").value("STORAGE_CHECKSUM_MISMATCH"));
-        assertThat(auditLogRepository.findAll()).anyMatch(a ->
+        var adminRlsCtx = DbExecutionContext.authenticatedUser(
+                IdentityLifecycleService.DEFAULT_RESEARCH_TENANT_ID,
+                null,
+                "admin_c4_audit",
+                Set.of("ROLE_system_admin"),
+                null,
+                null
+        );
+        var auditRows = DbContextHolder.runWithContext(adminRlsCtx, () ->
+                new org.springframework.transaction.support.TransactionTemplate(txManager)
+                        .execute(s -> auditLogRepository.findAll()));
+        assertThat(auditRows).anyMatch(a ->
                 "RUN_ENQUEUE_CHECKSUM_FAIL".equals(a.getActionType())
                         && a.getOutcome() == DomainEnums.AuditOutcome.ERROR
                         && ("session:" + sidPostQcTamper).equals(a.getTargetResource()));
 
         // 5. Purged / ARCHIVED session rejects QC and inference with 409 SESSION_NOT_ELIGIBLE
-        try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-            st.executeUpdate("UPDATE recording_sessions SET lifecycle_status = 'ARCHIVED', purged_at = NOW() WHERE session_id = '" + sidPostQcTamper + "'");
-        }
+        DbContextHolder.runWithContextVoid(adminRlsCtx, () ->
+                new org.springframework.transaction.support.TransactionTemplate(txManager).executeWithoutResult(s -> {
+                    Connection conn = org.springframework.jdbc.datasource.DataSourceUtils.getConnection(dataSource);
+                    try (Statement st = conn.createStatement()) {
+                        int updated = st.executeUpdate("UPDATE recording_sessions SET lifecycle_status = 'ARCHIVED', purged_at = NOW() WHERE session_id = '" + sidPostQcTamper + "'");
+                        assertThat(updated).isEqualTo(1);
+                    } catch (java.sql.SQLException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }));
         mockMvc.perform(post("/api/v1/sessions/" + sidPostQcTamper + "/quality-check").header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("SESSION_NOT_ELIGIBLE"));
@@ -614,31 +719,47 @@ class M1C4EndToEndWorkflowIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("SESSION_NOT_ELIGIBLE"));
 
         // 6. V8 DB composite FK forbids linking session B's QC to session A's prediction run, and trigger forbids mutating terminal runs
-        try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
-            String sidCrossQc = createSession(tokenB, "ADV_SIM_8414", "SYNTHETIC_SIM", "CONTRACT_A_RETROSPECTIVE", 20.0);
-            uploadStream(tokenB, sidCrossQc, "RAW_AUDIO_WAV", "w.wav", buildHarmonicWavPcm16(4000, 20));
-            mockMvc.perform(post("/api/v1/sessions/" + sidCrossQc + "/finalize").header("Authorization", "Bearer " + tokenB))
-                    .andExpect(status().isOk());
-            String crossQcId = objectMapper.readTree(
-                    mockMvc.perform(post("/api/v1/sessions/" + sidCrossQc + "/quality-check").header("Authorization", "Bearer " + tokenB))
-                            .andExpect(status().isCreated())
-                            .andReturn().getResponse().getContentAsString()
-            ).get("qcId").asString();
+        String sidCrossQc = createSession(tokenB, "ADV_SIM_8414", "SYNTHETIC_SIM", "CONTRACT_A_RETROSPECTIVE", 20.0);
+        uploadStream(tokenB, sidCrossQc, "RAW_AUDIO_WAV", "w.wav", buildHarmonicWavPcm16(4000, 20));
+        mockMvc.perform(post("/api/v1/sessions/" + sidCrossQc + "/finalize").header("Authorization", "Bearer " + tokenB))
+                .andExpect(status().isOk());
+        String crossQcId = objectMapper.readTree(
+                mockMvc.perform(post("/api/v1/sessions/" + sidCrossQc + "/quality-check").header("Authorization", "Bearer " + tokenB))
+                        .andExpect(status().isCreated())
+                        .andReturn().getResponse().getContentAsString()
+        ).get("qcId").asString();
 
-            var runModelId = runRepository.findByRunIdAndSession_SessionId(
-                            UUID.fromString(audioOnlyRunId), UUID.fromString(sidRealAudio))
-                    .orElseThrow().getModelVersion().getModelVersionId();
-            org.assertj.core.api.Assertions.assertThatThrownBy(() -> st.executeUpdate(
-                    "INSERT INTO prediction_runs (run_id, session_id, model_version_id, job_status, calibration_status, " +
-                            "sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules, hysteresis_config, quality_assessment_id) " +
-                            "VALUES ('" + UUID.randomUUID() + "', '" + sidRealAudio + "', '" + runModelId + "', 'QUEUED', " +
-                            "'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, '" + crossQcId + "')"
-            )).hasMessageContaining("fk_prediction_runs_session_quality");
+        var runModelId = DbContextHolder.runWithContext(adminRlsCtx, () ->
+                new org.springframework.transaction.support.TransactionTemplate(txManager).execute(s ->
+                        runRepository.findByRunIdAndSession_SessionId(
+                                        UUID.fromString(audioOnlyRunId), UUID.fromString(sidRealAudio))
+                                .orElseThrow().getModelVersion().getModelVersionId()));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> DbContextHolder.runWithContextVoid(adminRlsCtx, () ->
+                new org.springframework.transaction.support.TransactionTemplate(txManager).executeWithoutResult(s -> {
+                    Connection conn = org.springframework.jdbc.datasource.DataSourceUtils.getConnection(dataSource);
+                    try (Statement st = conn.createStatement()) {
+                        st.executeUpdate(
+                                "INSERT INTO prediction_runs (run_id, session_id, model_version_id, job_status, calibration_status, " +
+                                        "sync_contract_used, operating_regime, qc_rule_profile, apply_quality_safety_rules, hysteresis_config, quality_assessment_id) " +
+                                        "VALUES ('" + UUID.randomUUID() + "', '" + sidRealAudio + "', '" + runModelId + "', 'QUEUED', " +
+                                        "'CALIBRATED_TRAIN_ONLY', 'CONTRACT_A_RETROSPECTIVE', 'MAXF1', 'R6_Composite_Hardened6B', true, '{}'::jsonb, '" + crossQcId + "')"
+                        );
+                    } catch (java.sql.SQLException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }))).hasMessageContaining("fk_prediction_runs_session_quality");
 
-            org.assertj.core.api.Assertions.assertThatThrownBy(() -> st.executeUpdate(
-                    "UPDATE prediction_runs SET output_npz_sha256 = '" + "f".repeat(64) + "' WHERE run_id = '" + audioOnlyRunId + "'"
-            )).hasMessageContaining("Cannot update terminal prediction run");
-        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> DbContextHolder.runWithContextVoid(adminRlsCtx, () ->
+                new org.springframework.transaction.support.TransactionTemplate(txManager).executeWithoutResult(s -> {
+                    Connection conn = org.springframework.jdbc.datasource.DataSourceUtils.getConnection(dataSource);
+                    try (Statement st = conn.createStatement()) {
+                        st.executeUpdate(
+                                "UPDATE prediction_runs SET output_npz_sha256 = '" + "f".repeat(64) + "' WHERE run_id = '" + audioOnlyRunId + "'"
+                        );
+                    } catch (java.sql.SQLException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }))).hasMessageContaining("Cannot update terminal prediction run");
     }
 
     private JsonNode pollRunUntilTerminal(String jwt, String sid, String runId) throws Exception {
