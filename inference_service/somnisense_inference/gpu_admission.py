@@ -14,6 +14,7 @@ from somnisense_inference.security import InternalSecurityError
 _CUDA_EXECUTION_LOCK = threading.Lock()
 _ACTIVE_STATE_LOCK = threading.Lock()
 _ACTIVE_SLOT: Optional[dict[str, Any]] = None
+_ACTIVE_QC_COUNT: int = 0
 
 
 class GpuFencingTracker:
@@ -105,9 +106,43 @@ def get_cuda_execution_snapshot() -> dict[str, Any]:
     with _ACTIVE_STATE_LOCK:
         active = dict(_ACTIVE_SLOT) if _ACTIVE_SLOT is not None else None
     return {
-        "busy": _CUDA_EXECUTION_LOCK.locked(),
+        "busy": _CUDA_EXECUTION_LOCK.locked() or active is not None,
         "active_slot": active,
     }
+
+
+def get_quality_audit_active_count() -> int:
+    """Return the number of currently active quality-audit executions."""
+    with _ACTIVE_STATE_LOCK:
+        return int(_ACTIVE_QC_COUNT)
+
+
+@contextmanager
+def acquire_quality_audit_slot() -> Iterator[None]:
+    """Fail closed immediately when active inference holds the protected GPU/memory reservation."""
+    global _ACTIVE_QC_COUNT
+    with _ACTIVE_STATE_LOCK:
+        if _ACTIVE_SLOT is not None:
+            raise InternalSecurityError(
+                503,
+                "CUDA_INFERENCE_BUSY",
+                "Primary CUDA/inference reservation is active; retry quality audit after inference completes.",
+            )
+        # Non-blocking probe covers callers/tests holding _CUDA_EXECUTION_LOCK directly.
+        if not _CUDA_EXECUTION_LOCK.acquire(blocking=False):
+            raise InternalSecurityError(
+                503,
+                "CUDA_INFERENCE_BUSY",
+                "Primary CUDA/inference reservation is active; retry quality audit after inference completes.",
+            )
+        _CUDA_EXECUTION_LOCK.release()
+        _ACTIVE_QC_COUNT += 1
+
+    try:
+        yield
+    finally:
+        with _ACTIVE_STATE_LOCK:
+            _ACTIVE_QC_COUNT = max(0, _ACTIVE_QC_COUNT - 1)
 
 
 @contextmanager
@@ -129,6 +164,13 @@ def acquire_cuda_execution_slot(
         )
 
     try:
+        with _ACTIVE_STATE_LOCK:
+            if _ACTIVE_QC_COUNT > 0:
+                raise InternalSecurityError(
+                    503,
+                    "CUDA_INFERENCE_BUSY",
+                    "Quality audit reservation is active; retry inference after quality audit completes.",
+                )
         if fencing_tracker is not None:
             if gpu_fencing_generation is not None and gpu_lease_token is not None:
                 fencing_tracker.verify_and_advance(gpu_fencing_generation, gpu_lease_token)

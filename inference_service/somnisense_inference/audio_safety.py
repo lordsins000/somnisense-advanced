@@ -69,6 +69,15 @@ def acquire_audio_memory_budget(
             _ACTIVE_AUDIO_JOBS = max(0, _ACTIVE_AUDIO_JOBS - 1)
 
 
+def get_audio_memory_snapshot() -> dict[str, int]:
+    """Return read-only snapshot of active audio memory reservations."""
+    with _LEASE_LOCK:
+        return {
+            "active_jobs": int(_ACTIVE_AUDIO_JOBS),
+            "reserved_bytes": int(_ACTIVE_AUDIO_MEMORY_BYTES),
+        }
+
+
 @dataclass(frozen=True)
 class AudioAdmissionEstimate:
     """Computed pre-allocation workload metrics for one audio-enabled request."""
@@ -83,18 +92,50 @@ class AudioAdmissionEstimate:
     spo2_density: float
 
 
+def _validate_positive_finite_sync(sync_slope: float, sync_intercept_s: float) -> tuple[float, float]:
+    slope = float(sync_slope)
+    intercept = float(sync_intercept_s)
+    if not (math.isfinite(slope) and math.isfinite(intercept)) or slope <= 0.0:
+        raise InternalSecurityError(400, "INVALID_SYNC_PARAMS", "Affine sync parameters must be finite with slope > 0.")
+    return slope, intercept
+
+
+def resolve_canonical_target_1hz(
+    wav_duration_s: float | None,
+    *,
+    n_spo2: int,
+    sync_slope: float,
+    sync_intercept_s: float,
+) -> int:
+    """Resolve canonical 1 Hz timeline length without silently truncating mapped audio past SpO2."""
+    slope, intercept = _validate_positive_finite_sync(sync_slope, sync_intercept_s)
+    audio_end_1hz = 0
+    if wav_duration_s is not None:
+        dur = float(wav_duration_s)
+        if not math.isfinite(dur) or dur < 0.0:
+            raise InternalSecurityError(400, "INVALID_AUDIO_DURATION", "WAV duration must be finite and non-negative.")
+        mapped_end_s = intercept + slope * dur
+        if not math.isfinite(mapped_end_s):
+            raise InternalSecurityError(400, "INVALID_SYNC_PARAMS", "Non-finite mapped audio timeline bounds.")
+        if mapped_end_s > 0.0:
+            audio_end_1hz = max(1, int(math.floor(mapped_end_s + 1e-12)))
+    if int(n_spo2) > 0:
+        return max(int(n_spo2), audio_end_1hz)
+    return max(1, audio_end_1hz)
+
+
 def resolve_audio_only_target_1hz(
     wav_duration_s: float,
     sync_slope: float,
     sync_intercept_s: float,
 ) -> int:
     """Compute canonical 1 Hz timeline length for audio-only sessions under affine sync."""
-    mapped_end_s = float(sync_intercept_s) + float(sync_slope) * float(wav_duration_s)
-    if not math.isfinite(mapped_end_s):
-        raise InternalSecurityError(400, "INVALID_SYNC_PARAMS", "Non-finite mapped audio timeline bounds.")
-    if mapped_end_s <= 0.0:
-        return 1
-    return max(1, int(math.floor(mapped_end_s + 1e-12)))
+    return resolve_canonical_target_1hz(
+        wav_duration_s,
+        n_spo2=0,
+        sync_slope=sync_slope,
+        sync_intercept_s=sync_intercept_s,
+    )
 
 
 def validate_audio_resource_admission(
@@ -117,10 +158,11 @@ def validate_audio_resource_admission(
     frame_count = int(hdr.data_bytes) // bytes_per_frame
     est_raw_4k_samples = (frame_count * CANONICAL_SR_HZ + int(hdr.sample_rate_hz) - 1) // int(hdr.sample_rate_hz)
     wav_duration_s = float(hdr.data_bytes) / float(hdr.byte_rate)
-    n_target_1hz = (
-        int(n_spo2)
-        if n_spo2 > 0
-        else resolve_audio_only_target_1hz(wav_duration_s, sync_slope, sync_intercept_s)
+    n_target_1hz = resolve_canonical_target_1hz(
+        wav_duration_s,
+        n_spo2=n_spo2,
+        sync_slope=sync_slope,
+        sync_intercept_s=sync_intercept_s,
     )
 
     if n_target_1hz > MAX_RECORDING_SECONDS:
@@ -159,10 +201,11 @@ def validate_audio_resource_admission(
     if not (math.isfinite(a0) and math.isfinite(a1)):
         raise InternalSecurityError(400, "INVALID_SYNC_PARAMS", "Non-finite mapped audio timeline bounds.")
     overlap_s = max(0.0, min(float(n_target_1hz), a1) - max(0.0, a0))
+    spo2_overlap_s = max(0.0, min(float(n_spo2), a1) - max(0.0, a0)) if n_spo2 > 0 else overlap_s
     coverage_ratio = overlap_s / float(n_target_1hz) if n_target_1hz > 0 else 0.0
     spo2_density = float(n_csv_rows) / float(n_spo2) if n_spo2 > 0 else 1.0
 
-    if overlap_s <= 0.0:
+    if overlap_s <= 0.0 or spo2_overlap_s <= 0.0:
         raise InternalSecurityError(
             422,
             "AUDIO_TIMELINE_SPARSE_OR_DISJOINT",
