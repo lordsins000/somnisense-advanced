@@ -6,6 +6,7 @@ on:
     branches:
       - 'phase2/**'
       - 'p3/**'
+      - 'p4-p5/**'
   pull_request:
     branches:
       - main
@@ -70,12 +71,12 @@ jobs:
           python -m pip install --no-cache-dir "uv==0.13.9"
           uv sync --project simulator_service --frozen
 
-      - name: Verify V1-V14 migration checksums
+      - name: Verify V1-V14 migration checksums against committed baseline
         shell: bash
         run: |
           set -euo pipefail
-          sha256sum backend/src/main/resources/db/migration/V*.sql > "$RUNNER_TEMP/migration-sha256.txt"
-          cat "$RUNNER_TEMP/migration-sha256.txt"
+          sha256sum --check docs/quality_assurance/V1-V14_MIGRATION_SHA256SUMS.txt \
+            | tee "$RUNNER_TEMP/migration-sha256.txt"
 
       # Excludes only the 2 @Tag("real-runtime") suites (M1C4EndToEndWorkflowIntegrationTest,
       # M1C5HardeningIntegrationTest) that require external frozen P6B runtime_bundles weights.
