@@ -45,7 +45,7 @@ class SecurityConfigFailClosedTest {
 
     @Test
     void resourceServerIssuerMustMatchConfiguredIssuerAndCannotBeOmitted() {
-        var correctIssuer = java.net.URI.create("https://issuer.example.test/realm");
+        var correctIssuer = "https://issuer.example.test/realm";
         var expectedAudience = "somnisense-advanced-api";
         var correct = Jwt.withTokenValue("token")
                 .header("alg", "RS256")
@@ -57,7 +57,7 @@ class SecurityConfigFailClosedTest {
                 .build();
         var wrong = Jwt.withTokenValue("token")
                 .header("alg", "RS256")
-                .issuer(java.net.URI.create("https://attacker.example.test/realm"))
+                .issuer("https://attacker.example.test/realm")
                 .subject("subject")
                 .audience(java.util.List.of(expectedAudience))
                 .issuedAt(java.time.Instant.now())
@@ -72,13 +72,13 @@ class SecurityConfigFailClosedTest {
                 .build();
 
         assertThat(com.somnisense.advanced.security.OidcBffConfiguration
-                .buildStrictResourceServerValidator(correctIssuer.toString(), expectedAudience)
+                .buildStrictResourceServerValidator(correctIssuer, expectedAudience)
                 .validate(correct).hasErrors()).isFalse();
         assertThat(com.somnisense.advanced.security.OidcBffConfiguration
-                .buildStrictResourceServerValidator(correctIssuer.toString(), expectedAudience)
+                .buildStrictResourceServerValidator(correctIssuer, expectedAudience)
                 .validate(wrong).hasErrors()).isTrue();
         assertThat(com.somnisense.advanced.security.OidcBffConfiguration
-                .buildStrictResourceServerValidator(correctIssuer.toString(), expectedAudience)
+                .buildStrictResourceServerValidator(correctIssuer, expectedAudience)
                 .validate(missing).hasErrors()).isTrue();
         assertThat(com.somnisense.advanced.security.OidcBffConfiguration
                 .buildStrictResourceServerValidator("", expectedAudience)
