@@ -453,14 +453,32 @@ def run_runtime_inference(
             if wav_path is not None and wav_hdr is not None:
                 _, pcm16_4k = _stream_summary_and_4khz_mono(wav_path, wav_hdr)
 
-            # Determine canonical 1 Hz timeline [0..T-1]
+            # Determine canonical 1 Hz timeline [0..T-1] without silently truncating available audio
+            audio_target_1hz = int(audio_est.n_target_1hz) if audio_est is not None else 0
             if len(t_csv) > 0:
-                t_abs, spo2_raw, spo2_mask, spo2_cov30 = _build_1hz_spo2_arrays(t_csv, s_csv)
-                n_1hz = len(t_abs)
+                t_abs_spo2, spo2_raw_spo2, spo2_mask_spo2, spo2_cov30_spo2 = _build_1hz_spo2_arrays(t_csv, s_csv)
+                n_spo2_1hz = len(t_abs_spo2)
+                n_1hz = max(n_spo2_1hz, audio_target_1hz)
+                if n_1hz > MAX_RECORDING_SECONDS:
+                    raise InternalSecurityError(
+                        400, "INVALID_AUDIO_DURATION", f"Timeline duration exceeds {MAX_RECORDING_SECONDS}s maximum limit."
+                    )
+                if n_1hz > n_spo2_1hz:
+                    t_abs = np.arange(n_1hz, dtype=np.float64)
+                    spo2_raw = np.full(n_1hz, np.nan, dtype=np.float32)
+                    spo2_raw[:n_spo2_1hz] = spo2_raw_spo2
+                    spo2_mask = np.zeros(n_1hz, dtype=np.float32)
+                    spo2_mask[:n_spo2_1hz] = spo2_mask_spo2
+                    spo2_cov30 = _causal_trailing_valid_frac(spo2_mask, window_len=30)
+                else:
+                    t_abs = t_abs_spo2
+                    spo2_raw = spo2_raw_spo2
+                    spo2_mask = spo2_mask_spo2
+                    spo2_cov30 = spo2_cov30_spo2
                 seq = _build_dummy_seq_for_p4b02(req.patient_pseudonym, t_abs, spo2_raw, spo2_mask, spo2_cov30)
                 p_phys = predict_patient_sequence_causal(loaded.p4_model, seq, loaded.p4_stats, modality_mode="spo2_only", device=device)
             else:
-                n_1hz = int(audio_est.n_target_1hz) if audio_est is not None else max(1, int(len(pcm16_4k) // CANONICAL_SR_HZ))
+                n_1hz = audio_target_1hz if audio_est is not None else max(1, int(len(pcm16_4k) // CANONICAL_SR_HZ))
                 if n_1hz > MAX_RECORDING_SECONDS:
                     raise InternalSecurityError(
                         400, "INVALID_AUDIO_DURATION", f"Audio duration exceeds {MAX_RECORDING_SECONDS}s maximum limit."
@@ -474,8 +492,11 @@ def run_runtime_inference(
             # Causal audio preprocessing + Phase 6B quality assessment
             cfg_aud = CausalAudioConfig(sample_rate_hz=CANONICAL_SR_HZ, short_frame_s=2.0, primary_horizon_s=30.0)
             masked_reasons: list[str] = []
-            if np.sum(spo2_mask > 0.5) == 0:
+            n_valid_spo2 = int(np.sum(spo2_mask > 0.5))
+            if n_valid_spo2 == 0:
                 masked_reasons.append("spo2_unavailable_or_all_missing")
+            elif n_valid_spo2 < n_1hz:
+                masked_reasons.append("spo2_partial_coverage")
             if wav_path is not None and len(pcm16_4k) > 0:
                 audio_4khz, avm_raw = bounded_resample_audio_onto_reference_1hz_timeline(
                     pcm16_4k,
@@ -524,111 +545,111 @@ def run_runtime_inference(
                 rule_masked_pct = 0.0
                 masked_reasons.append("audio_stream_absent")
 
-        qc_matrix = np.hstack([qc_audio, spo2_cov30[:, None]]).astype(np.float32)
+            qc_matrix = np.hstack([qc_audio, spo2_cov30[:, None]]).astype(np.float32)
 
-        # Execute per-fold independent pipelines up to calibrated probability
-        fold_probs_cal: list[np.ndarray] = []
-        fold_abstain: list[np.ndarray] = []
-        fold_gate_p: list[np.ndarray] = []
-        fold_gate_a: list[np.ndarray] = []
-        fold_phys_eff: list[np.ndarray] = []
-        fold_aud_eff: list[np.ndarray] = []
-        folds_executed: list[int] = []
+            # Execute per-fold independent pipelines up to calibrated probability
+            fold_probs_cal: list[np.ndarray] = []
+            fold_abstain: list[np.ndarray] = []
+            fold_gate_p: list[np.ndarray] = []
+            fold_gate_a: list[np.ndarray] = []
+            fold_phys_eff: list[np.ndarray] = []
+            fold_aud_eff: list[np.ndarray] = []
+            folds_executed: list[int] = []
 
-        for f_art in folds_to_run:
-            folds_executed.append(f_art.fold)
-            if mel_4hz is not None:
-                nm = ((mel_4hz - f_art.mel_mean[None, :]) / f_art.mel_std[None, :]).T[None, :, :]
-                with torch.no_grad():
-                    logits = f_art.audio_model(torch.from_numpy(nm).to(device)).squeeze(0).cpu().numpy().astype(np.float32)
-                z_aud = f_art.audio_platt_slope * logits + f_art.audio_platt_intercept
-                p_audio = (1.0 / (1.0 + np.exp(-np.clip(z_aud, -30.0, 30.0)))).astype(np.float32)
-            else:
-                p_audio = np.full(n_1hz, 0.5, dtype=np.float32)
+            for f_art in folds_to_run:
+                folds_executed.append(f_art.fold)
+                if mel_4hz is not None:
+                    nm = ((mel_4hz - f_art.mel_mean[None, :]) / f_art.mel_std[None, :]).T[None, :, :]
+                    with torch.no_grad():
+                        logits = f_art.audio_model(torch.from_numpy(nm).to(device)).squeeze(0).cpu().numpy().astype(np.float32)
+                    z_aud = f_art.audio_platt_slope * logits + f_art.audio_platt_intercept
+                    p_audio = (1.0 / (1.0 + np.exp(-np.clip(z_aud, -30.0, 30.0)))).astype(np.float32)
+                else:
+                    p_audio = np.full(n_1hz, 0.5, dtype=np.float32)
 
-            dual_out = f_art.dual_fusion.predict_safe(
-                p_phys=p_phys,
-                p_audio=p_audio,
-                phys_mask=spo2_mask,
-                audio_mask=aud_mask_for_fusion,
-                qc_matrix=qc_matrix,
-            )
-            if req.calibration_mode == "CALIBRATED_TRAIN_ONLY":
-                p_cal = f_art.calibrator.transform(dual_out.probs_filled).astype(np.float32)
-            else:
-                p_cal = dual_out.probs_filled.astype(np.float32)
-            p_cal = np.where(dual_out.abstain_mask, np.nan, p_cal).astype(np.float32)
-
-            fold_probs_cal.append(p_cal)
-            fold_abstain.append(dual_out.abstain_mask.astype(bool))
-            fold_gate_p.append(dual_out.gate_phys.astype(np.float32))
-            fold_gate_a.append(dual_out.gate_audio.astype(np.float32))
-            fold_phys_eff.append(dual_out.phys_mask_effective.astype(bool))
-            fold_aud_eff.append(dual_out.audio_mask_effective.astype(bool))
-
-        abstain_mask = np.logical_or.reduce(fold_abstain)
-        phys_eff = np.logical_and.reduce(fold_phys_eff)
-        aud_eff = np.logical_and.reduce(fold_aud_eff)
-        gate_phys = np.mean(np.stack(fold_gate_p, axis=0), axis=0).astype(np.float32)
-        gate_audio = np.mean(np.stack(fold_gate_a, axis=0), axis=0).astype(np.float32)
-
-        valid_pred = ~abstain_mask
-        probs_abstain = np.full(n_1hz, np.nan, dtype=np.float32)
-        if np.any(valid_pred):
-            mean_cal = np.mean(np.stack([p[valid_pred] for p in fold_probs_cal], axis=0), axis=0)
-            probs_abstain[valid_pred] = np.clip(mean_cal, 1e-6, 1.0 - 1e-6).astype(np.float32)
-
-        # Event reconstruction strictly ignoring abstained frames
-        hyst_cfg = CONSENSUS_HYSTERESIS_BY_REGIME[req.operating_regime]
-        probs_for_ev = np.where(valid_pred, probs_abstain, 0.0).astype(np.float32)
-        intervals = reconstruct_events_from_1hz_probs(
-            t_abs_1hz=t_abs,
-            probs=probs_for_ev,
-            cfg=hyst_cfg,
-            valid_eval_mask=valid_pred,
-        )
-
-        ev_dtos: list[PredictedEventIntervalDto] = []
-        for onset_s, offset_s in intervals:
-            i0 = max(0, int(math.floor(onset_s)))
-            i1 = min(n_1hz, max(i0 + 1, int(math.ceil(offset_s))))
-            seg_valid = valid_pred[i0:i1]
-            seg_probs = probs_abstain[i0:i1][seg_valid]
-            if seg_probs.size == 0 or not np.all(np.isfinite(seg_probs)):
-                continue
-            has_p = bool(np.any(phys_eff[i0:i1]))
-            has_a = bool(np.any(aud_eff[i0:i1]))
-            if has_p and has_a:
-                mode = "MULTIMODAL"
-            elif has_p:
-                mode = "PHYS_ONLY"
-            elif has_a:
-                mode = "AUDIO_ONLY"
-            else:
-                mode = "ABSTAIN"
-            ev_dtos.append(
-                PredictedEventIntervalDto(
-                    onset_rel_s=round(float(onset_s), 3),
-                    offset_rel_s=round(float(offset_s), 3),
-                    duration_s=round(float(offset_s - onset_s), 3),
-                    peak_prob=round(float(np.max(seg_probs)), 6),
-                    mean_prob=round(float(np.mean(seg_probs)), 6),
-                    modality_mode=mode,
+                dual_out = f_art.dual_fusion.predict_safe(
+                    p_phys=p_phys,
+                    p_audio=p_audio,
+                    phys_mask=spo2_mask,
+                    audio_mask=aud_mask_for_fusion,
+                    qc_matrix=qc_matrix,
                 )
+                if req.calibration_mode == "CALIBRATED_TRAIN_ONLY":
+                    p_cal = f_art.calibrator.transform(dual_out.probs_filled).astype(np.float32)
+                else:
+                    p_cal = dual_out.probs_filled.astype(np.float32)
+                p_cal = np.where(dual_out.abstain_mask, np.nan, p_cal).astype(np.float32)
+
+                fold_probs_cal.append(p_cal)
+                fold_abstain.append(dual_out.abstain_mask.astype(bool))
+                fold_gate_p.append(dual_out.gate_phys.astype(np.float32))
+                fold_gate_a.append(dual_out.gate_audio.astype(np.float32))
+                fold_phys_eff.append(dual_out.phys_mask_effective.astype(bool))
+                fold_aud_eff.append(dual_out.audio_mask_effective.astype(bool))
+
+            abstain_mask = np.logical_or.reduce(fold_abstain)
+            phys_eff = np.logical_and.reduce(fold_phys_eff)
+            aud_eff = np.logical_and.reduce(fold_aud_eff)
+            gate_phys = np.mean(np.stack(fold_gate_p, axis=0), axis=0).astype(np.float32)
+            gate_audio = np.mean(np.stack(fold_gate_a, axis=0), axis=0).astype(np.float32)
+
+            valid_pred = ~abstain_mask
+            probs_abstain = np.full(n_1hz, np.nan, dtype=np.float32)
+            if np.any(valid_pred):
+                mean_cal = np.mean(np.stack([p[valid_pred] for p in fold_probs_cal], axis=0), axis=0)
+                probs_abstain[valid_pred] = np.clip(mean_cal, 1e-6, 1.0 - 1e-6).astype(np.float32)
+
+            # Event reconstruction strictly ignoring abstained frames
+            hyst_cfg = CONSENSUS_HYSTERESIS_BY_REGIME[req.operating_regime]
+            probs_for_ev = np.where(valid_pred, probs_abstain, 0.0).astype(np.float32)
+            intervals = reconstruct_events_from_1hz_probs(
+                t_abs_1hz=t_abs,
+                probs=probs_for_ev,
+                cfg=hyst_cfg,
+                valid_eval_mask=valid_pred,
             )
 
-        # Persist output .npz atomically without pickle
-        npz_arrays = {
-            "t_rel_s": t_abs.astype(np.float64),
-            "spo2_1hz": spo2_raw.astype(np.float32),
-            "probs_abstain": probs_abstain.astype(np.float32),
-            "abstain_mask": abstain_mask.astype(bool),
-            "gate_phys": gate_phys.astype(np.float32),
-            "gate_audio": gate_audio.astype(np.float32),
-            "phys_mask_effective": phys_eff.astype(bool),
-            "audio_mask_effective": aud_eff.astype(bool),
-        }
-        _, npz_sha = _save_npz_atomic(storage_root, req.output_npz_uri, npz_arrays)
+            ev_dtos: list[PredictedEventIntervalDto] = []
+            for onset_s, offset_s in intervals:
+                i0 = max(0, int(math.floor(onset_s)))
+                i1 = min(n_1hz, max(i0 + 1, int(math.ceil(offset_s))))
+                seg_valid = valid_pred[i0:i1]
+                seg_probs = probs_abstain[i0:i1][seg_valid]
+                if seg_probs.size == 0 or not np.all(np.isfinite(seg_probs)):
+                    continue
+                has_p = bool(np.any(phys_eff[i0:i1]))
+                has_a = bool(np.any(aud_eff[i0:i1]))
+                if has_p and has_a:
+                    mode = "MULTIMODAL"
+                elif has_p:
+                    mode = "PHYS_ONLY"
+                elif has_a:
+                    mode = "AUDIO_ONLY"
+                else:
+                    mode = "ABSTAIN"
+                ev_dtos.append(
+                    PredictedEventIntervalDto(
+                        onset_rel_s=round(float(onset_s), 3),
+                        offset_rel_s=round(float(offset_s), 3),
+                        duration_s=round(float(offset_s - onset_s), 3),
+                        peak_prob=round(float(np.max(seg_probs)), 6),
+                        mean_prob=round(float(np.mean(seg_probs)), 6),
+                        modality_mode=mode,
+                    )
+                )
+
+            # Persist output .npz atomically without pickle while reservation remains active
+            npz_arrays = {
+                "t_rel_s": t_abs.astype(np.float64),
+                "spo2_1hz": spo2_raw.astype(np.float32),
+                "probs_abstain": probs_abstain.astype(np.float32),
+                "abstain_mask": abstain_mask.astype(bool),
+                "gate_phys": gate_phys.astype(np.float32),
+                "gate_audio": gate_audio.astype(np.float32),
+                "phys_mask_effective": phys_eff.astype(bool),
+                "audio_mask_effective": aud_eff.astype(bool),
+            }
+            _, npz_sha = _save_npz_atomic(storage_root, req.output_npz_uri, npz_arrays)
 
     n_abst = int(np.sum(abstain_mask))
     n_valid_sec = max(0, n_1hz - n_abst)

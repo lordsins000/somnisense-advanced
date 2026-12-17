@@ -157,11 +157,15 @@ Auth: Distinct `X-Internal-Service-Token` (`InternalUrlValidator` forbids reuse 
 
 ## 5. Phase 2 Contract Reconciliation & QC Persistence Reference (Workstreams B & F)
 
-### 5.1 Physiological CSV & Affine Sync Timeline Rules (Workstream B)
+### 5.1 Physiological CSV, Affine Sync & Concurrent QC Rules (Phase 2 Workstream B + P3)
 - **Upload vs Finalization CSV Parity (`StreamValidator.java`)**: `SPO2_1HZ_CSV` now enforces identical strict validation at both upload and finalization (`t_rel_s > prev_t_rel_s` strictly increasing, finite `t_rel_s in [0.0, 172799.0]`, non-numeric header row, complete row column parsing). Duplicate timestamps (`t_rel == prev_t_rel`) are rejected at upload for both `SPO2_1HZ_CSV` and `HR_1HZ_CSV`.
-- **Canonical 1 Hz Timeline Sizing**:
-  - When `SPO2_1HZ_CSV` is present (`n_spo2 > 0`), `n_target_1hz = n_spo2 = max(1, ceil(last_t) + 1)` (at most `172_800`).
-  - When audio-only (`n_spo2 == 0`), Java admission (`InferenceOrchestrationService`), Python admission (`audio_safety.resolve_audio_only_target_1hz`), Python inference (`inference_engine.py`), and Python quality audit (`quality_audit.py`) all compute `n_target_1hz = max(1, floor(sync_intercept_s + sync_slope * wav_duration_s + 1e-12))` when `mapped_end_s > 0.0` (and reject non-positive overlap cleanly with `422 AUDIO_TIMELINE_SPARSE_OR_DISJOINT`).
+- **Canonical 1 Hz Timeline Sizing (`P3-A / NEW-8`)**:
+  - When `WAV` audio is present (`sync_slope > 0.0`, `sync_intercept_s` finite), `mapped_end_s = sync_intercept_s + sync_slope * wav_duration_s` and `audio_end_1hz = max(1, floor(mapped_end_s + 1e-12))` when `mapped_end_s > 0.0` (else `0`).
+  - When both `SPO2_1HZ_CSV` (`n_spo2 = max(1, ceil(last_t) + 1)`) and `RAW_AUDIO_WAV` are present, both streams must overlap positively on `[0, n_spo2)` (`422 AUDIO_TIMELINE_SPARSE_OR_DISJOINT` otherwise), and Java admission (`InferenceOrchestrationService`), Python admission (`audio_safety.resolve_canonical_target_1hz`), Python quality audit (`quality_audit.py`), and Python inference (`inference_engine.py`) all compute `n_target_1hz = max(n_spo2, audio_end_1hz)` (capped at `172_800`) without truncating audio extending past `n_spo2`. Unavailable trailing SpO₂ seconds use explicit `NaN` values, `spo2_mask = 0.0`, causal trailing `spo2_cov30` decay, and `"spo2_partial_coverage"` in `hard_quality_masked_reasons` without fabricating SpO₂ rows.
+  - When audio-only (`n_spo2 == 0`), `n_target_1hz = max(1, audio_end_1hz)` (rejecting `overlap_s <= 0.0` with `422 AUDIO_TIMELINE_SPARSE_OR_DISJOINT`), honouring non-zero `sync_intercept_s` cleanly. When SpO₂-only, `n_target_1hz = n_spo2`.
+- **Inference Reservation Lifetime & Concurrent Quality-Audit Isolation (`P3-B / NEW-9` & `P3-C`)**:
+  - `/internal/v1/infer` holds the protected CUDA execution slot and process-wide audio memory budget (`cuda_slot_ctx` + `lease_ctx`) continuously from bundle load and feature extraction through all 4-fold model pipelines, probability aggregation, event reconstruction, and `_save_npz_atomic` publication/verification (`finally:` cleanup on error/interruption).
+  - `/internal/v1/quality-audit` coordinates with `_ACTIVE_SLOT` / `_ACTIVE_QC_COUNT` under `_ACTIVE_STATE_LOCK` (`gpu_admission.acquire_quality_audit_slot`) and fails fast with `503 CUDA_INFERENCE_BUSY` whenever an active inference holds the protected reservation (and vice versa), preventing unbounded waiting, GPU concurrency `> 1`, and memory oversubscription.
 - **Simulator Sync Bounds Parity**: `simulator_service` (`registry.py`) enforces `sync_slope in [0.1, 10.0]` and `sync_intercept_s in [-172800.0, 172800.0]`, matching Java and `inference_service`.
 
 ### 5.2 Quality Audit Contract & Persistence Mapping (Workstream F — Existing V1 Schema Preserved)

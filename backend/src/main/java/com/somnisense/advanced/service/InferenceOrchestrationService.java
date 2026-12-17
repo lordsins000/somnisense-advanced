@@ -2149,21 +2149,19 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
                 ? Math.max(1L, (long) Math.ceil(spo2Meta.csvLastTimestampS()) + 1L)
                 : 0L;
         long nCsvRows = (spo2Meta != null && spo2Meta.csvRowCount() != null) ? spo2Meta.csvRowCount() : 0L;
-        long nTarget1hz;
-        if (nSpo2 > 0L) {
-            nTarget1hz = nSpo2;
-        } else {
-            double wavDurS = wavMeta.wavDurationSeconds() != null
-                    ? wavMeta.wavDurationSeconds()
-                    : (double) frameCount / (double) wavMeta.sampleRateHz();
-            double mappedEndS = interceptS + slope * wavDurS;
-            if (!Double.isFinite(mappedEndS)) {
-                throw new ApiExceptions.InvalidRequestException("INVALID_SYNC_PARAMS", "Non-finite mapped audio bounds.");
-            }
-            nTarget1hz = mappedEndS > 0.0
-                    ? Math.max(1L, (long) Math.floor(mappedEndS + 1e-12))
-                    : 1L;
+        double wavDurS = wavMeta.wavDurationSeconds() != null
+                ? wavMeta.wavDurationSeconds()
+                : (double) frameCount / (double) wavMeta.sampleRateHz();
+        double mappedEndS = interceptS + slope * wavDurS;
+        if (!Double.isFinite(mappedEndS)) {
+            throw new ApiExceptions.InvalidRequestException("INVALID_SYNC_PARAMS", "Non-finite mapped audio bounds.");
         }
+        long audioEnd1hz = mappedEndS > 0.0
+                ? Math.max(1L, (long) Math.floor(mappedEndS + 1e-12))
+                : 0L;
+        long nTarget1hz = nSpo2 > 0L
+                ? Math.max(nSpo2, audioEnd1hz)
+                : Math.max(1L, audioEnd1hz);
 
         if (nTarget1hz > (long) MAX_DURATION_SECONDS) {
             throw new ApiExceptions.InvalidRequestException(
@@ -2200,11 +2198,14 @@ public class InferenceOrchestrationService implements InferenceProviderPort {
             throw new ApiExceptions.InvalidRequestException("INVALID_SYNC_PARAMS", "Non-finite mapped audio bounds.");
         }
         double overlapS = Math.max(0.0, Math.min((double) nTarget1hz, a1) - Math.max(0.0, a0));
+        double spo2OverlapS = nSpo2 > 0L
+                ? Math.max(0.0, Math.min((double) nSpo2, a1) - Math.max(0.0, a0))
+                : overlapS;
         double coverageRatio = overlapS / (double) nTarget1hz;
         double minCoverage = appProperties.inference().effectiveMinAudioCoverageRatioForLongTimeline();
         double minSpo2Density = appProperties.inference().effectiveMinSpo2DensityForLongAudio();
 
-        if (overlapS <= 0.0) {
+        if (overlapS <= 0.0 || spo2OverlapS <= 0.0) {
             auditService.recordIndependent(auth, opLabel + "_AUDIO_SPARSE_REJECT", "session:" + sessionId, DomainEnums.AuditOutcome.DENY);
             throw new ApiExceptions.ApiProblemException(
                     HttpStatus.UNPROCESSABLE_CONTENT,

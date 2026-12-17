@@ -70,10 +70,11 @@ def test_workstream_b_csv_timestamps_duplicates_gaps_subsecond_and_boundaries(tm
         )
         assert r_sub.status_code == 200, r_sub.text
         b_sub = r_sub.json()
-        # ceil(5.0) + 1 = 6s timeline; valid seconds = {0, 1, 5} -> 3/6 = 50.0%
+        # ceil(5.0) + 1 = 6s SpO2 grid against 10s WAV -> canonical timeline preserves full 10s audio without truncation; valid SpO2 = {0, 1, 5} -> 3/10 = 30.0%
+        assert b_sub["n_seconds_audio"] == 10
         assert b_sub["n_seconds_spo2"] == 6
-        assert b_sub["n_seconds_evaluated"] == 6
-        assert b_sub["valid_spo2_pct"] == pytest.approx(50.0, abs=0.01)
+        assert b_sub["n_seconds_evaluated"] == 10
+        assert b_sub["valid_spo2_pct"] == pytest.approx(30.0, abs=0.01)
 
         # 3. 1 Hz CSV boundary: 172799.0 accepted, 172800.0 rejected
         over_sha = _write_custom_csv(
@@ -139,7 +140,7 @@ def test_workstream_b_equal_longer_wav_longer_spo2_and_audio_only_sync_behavior(
         assert r_eq.json()["n_seconds_evaluated"] == 10
         assert r_eq.json()["valid_audio_pct"] == pytest.approx(100.0)
 
-        # 2. WAV longer than SpO2 (20s WAV vs 10s SpO2): SpO2 reference grid preserved without inventing rows
+        # 2. WAV longer than SpO2 (20s WAV vs 10s SpO2): P3-A preserves all 20s of audio without inventing SpO2 rows
         r_wl = client.post(
             "/internal/v1/quality-audit",
             headers={"X-Internal-Service-Token": tok},
@@ -154,7 +155,40 @@ def test_workstream_b_equal_longer_wav_longer_spo2_and_audio_only_sync_behavior(
         assert r_wl.status_code == 200
         assert r_wl.json()["n_seconds_audio"] == 20
         assert r_wl.json()["n_seconds_spo2"] == 10
-        assert r_wl.json()["n_seconds_evaluated"] == 10
+        assert r_wl.json()["n_seconds_evaluated"] == 20
+        assert r_wl.json()["valid_audio_pct"] == pytest.approx(100.0)
+        assert r_wl.json()["valid_spo2_pct"] == pytest.approx(50.0)
+
+        r_wl_inf = client.post(
+            "/internal/v1/infer",
+            headers={"X-Internal-Service-Token": tok},
+            json={
+                "run_id": str(uuid.uuid4()),
+                "session_id": str(uuid.uuid4()),
+                "patient_pseudonym": "ADV_SIM_0020",
+                "cohort_origin": "SYNTHETIC_SIM",
+                "assets": {
+                    "raw_audio_uri": "s/w20.wav",
+                    "raw_audio_sha256": wav20_sha,
+                    "spo2_uri": "s/c10.csv",
+                    "spo2_sha256": csv10_sha,
+                },
+                "model_tag": "P6B_Hardened6B_DualPath_PlattCal_v1",
+                "bundle_sha256": bundle_sha,
+                "output_npz_uri": "s/wl_out.npz",
+            },
+        )
+        assert r_wl_inf.status_code == 200
+        assert r_wl_inf.json()["n_seconds_total"] == 20
+        assert r_wl_inf.json()["valid_audio_pct"] == pytest.approx(100.0)
+        assert r_wl_inf.json()["valid_phys_pct"] == pytest.approx(50.0)
+        with np.load(storage_root / "s/wl_out.npz", allow_pickle=False) as zwl:
+            assert len(zwl["t_rel_s"]) == 20
+            assert np.all(np.isfinite(zwl["spo2_1hz"][:10]))
+            assert np.all(np.isnan(zwl["spo2_1hz"][10:]))
+            assert np.all(zwl["phys_mask_effective"][:10])
+            assert not np.any(zwl["phys_mask_effective"][10:])
+            assert np.all(zwl["audio_mask_effective"][10:])
 
         # 3. SpO2 longer than WAV (10s WAV vs 18s SpO2): uncovered audio seconds remain invalid without fabrication
         r_sl = client.post(
@@ -261,8 +295,8 @@ def test_workstream_b_equal_longer_wav_longer_spo2_and_audio_only_sync_behavior(
         assert r_sub1s.json()["n_seconds_evaluated"] == 1
 
 
-def test_workstream_c_cpu_quality_audit_not_blocked_by_cuda_execution_lock(tmp_path: Path) -> None:
-    """CPU-only /quality-audit proceeds concurrently while _CUDA_EXECUTION_LOCK is held by an active CUDA run."""
+def test_workstream_c_and_p3c_quality_audit_rejected_while_inference_reservation_held(tmp_path: Path) -> None:
+    """P3-C: /quality-audit fails fast with 503 CUDA_INFERENCE_BUSY while inference reservation is active, then recovers."""
     client, tok, storage_root, _, _ = _make_runnable_client(tmp_path)
     wav_sha = _write_pcm16_wav(storage_root / "s/qc_conc.wav", _tone_wav(4, seed=9))
     acquired = gpu_admission._CUDA_EXECUTION_LOCK.acquire(blocking=False)
@@ -278,10 +312,23 @@ def test_workstream_c_cpu_quality_audit_not_blocked_by_cuda_execution_lock(tmp_p
                     "audio_expected_sha256": wav_sha,
                 },
             )
-            assert r_qc.status_code == 200, r_qc.text
-            assert r_qc.json()["n_seconds_evaluated"] == 4
+            assert r_qc.status_code == 503, r_qc.text
+            assert r_qc.json()["error_code"] == "CUDA_INFERENCE_BUSY"
     finally:
         gpu_admission._CUDA_EXECUTION_LOCK.release()
+
+    with client:
+        r_qc_after = client.post(
+            "/internal/v1/quality-audit",
+            headers={"X-Internal-Service-Token": tok},
+            json={
+                "session_id": str(uuid.uuid4()),
+                "audio_uri": "s/qc_conc.wav",
+                "audio_expected_sha256": wav_sha,
+            },
+        )
+        assert r_qc_after.status_code == 200, r_qc_after.text
+        assert r_qc_after.json()["n_seconds_evaluated"] == 4
 
 
 def test_workstream_c_memory_budget_concurrency_and_clean_release(tmp_path: Path) -> None:

@@ -29,6 +29,7 @@ from somnisense_inference.audio_safety import (
     bounded_resample_audio_onto_reference_1hz_timeline,
     validate_audio_resource_admission,
 )
+from somnisense_inference.gpu_admission import acquire_quality_audit_slot
 from somnisense_inference.schemas import QualityAuditRequest, QualityAuditResponse, QuantileSummaryDto
 from somnisense_inference.security import InternalSecurityError, resolve_contained_path
 
@@ -278,6 +279,30 @@ def run_phase6b_quality_audit(
             400, "NO_STREAMS_PROVIDED", "At least one of audio_uri or spo2_uri must be supplied."
         )
 
+    with acquire_quality_audit_slot():
+        return _execute_phase6b_quality_audit(
+            req,
+            storage_root=storage_root,
+            max_wav_bytes=max_wav_bytes,
+            max_csv_bytes=max_csv_bytes,
+            max_processed_audio_samples=max_processed_audio_samples,
+            max_audio_memory_budget_mb=max_audio_memory_budget_mb,
+            min_audio_coverage_ratio_for_long_timeline=min_audio_coverage_ratio_for_long_timeline,
+            min_spo2_density_for_long_audio=min_spo2_density_for_long_audio,
+        )
+
+
+def _execute_phase6b_quality_audit(
+    req: QualityAuditRequest,
+    *,
+    storage_root: Path,
+    max_wav_bytes: int,
+    max_csv_bytes: int,
+    max_processed_audio_samples: int,
+    max_audio_memory_budget_mb: int,
+    min_audio_coverage_ratio_for_long_timeline: float,
+    min_spo2_density_for_long_audio: float,
+) -> QualityAuditResponse:
     n_csv_rows = 0
     spo2_valid_arr: Optional[np.ndarray] = None
     if req.spo2_uri is not None:
@@ -294,12 +319,12 @@ def run_phase6b_quality_audit(
         spo2_valid_arr = spo2_mask_1hz > 0.5
 
     n_spo2 = int(spo2_valid_arr.size) if spo2_valid_arr is not None else 0
-    valid_spo2_pct = round(100.0 * float(np.mean(spo2_valid_arr)), 4) if n_spo2 > 0 else 0.0
 
     audio_sr_in: Optional[int] = None
     n_audio_1hz = 0
     valid_audio_pct = 0.0
     effective_audio_pct = 0.0
+    valid_spo2_pct = 0.0
     clipped_masked_pct = 0.0
     rule_masked_pct = 0.0
     zero_pct = 0.0
@@ -343,7 +368,7 @@ def run_phase6b_quality_audit(
             stream_quality_flag = str(summary.quality_flag)
 
             n_audio_1hz = int(pcm16_4k.size // CANONICAL_SR_HZ)
-            n_target_1hz = n_spo2 if n_spo2 > 0 else int(est.n_target_1hz)
+            n_target_1hz = int(est.n_target_1hz)
             if n_target_1hz > MAX_RECORDING_SECONDS:
                 raise InternalSecurityError(
                     400, "INVALID_AUDIO_DURATION", f"Audio timeline exceeds {MAX_RECORDING_SECONDS}s maximum limit."
@@ -400,6 +425,9 @@ def run_phase6b_quality_audit(
             n_target_1hz = 0
     else:
         n_target_1hz = n_spo2
+
+    if spo2_valid_arr is not None and n_target_1hz > 0:
+        valid_spo2_pct = round(100.0 * float(np.sum(spo2_valid_arr)) / float(n_target_1hz), 4)
 
     return QualityAuditResponse(
         session_id=req.session_id,

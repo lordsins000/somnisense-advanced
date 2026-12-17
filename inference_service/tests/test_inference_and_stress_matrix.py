@@ -537,9 +537,9 @@ def test_15_scenario_stress_matrix_and_timeline_contract(tmp_path: Path) -> None
         s9 = _run("09_phys_only", {"spo2_uri": "m/spo2_clean.csv", "spo2_sha256": sha_spo2})
         assert s9["valid_audio_pct"] == 0.0 and s9["valid_phys_pct"] == 100.0 and not s9["abstained_full"]
 
-        # 10. 44.1 kHz causal clock-warp resampling
+        # 10. 44.1 kHz causal clock-warp resampling (slope=1.0005, intercept=1.0 -> mapped_end_s=91.045s; P3-A preserves [90..91) audio)
         s10 = _run("10_resample44k", {"raw_audio_uri": "m/tone44k.wav", "raw_audio_sha256": sha_44k, "spo2_uri": "m/spo2_clean.csv", "spo2_sha256": sha_spo2}, slope=1.0005, intercept=1.0)
-        assert s10["n_seconds_total"] == n_sec and not s10["abstained_full"]
+        assert s10["n_seconds_total"] == 91 and not s10["abstained_full"]
 
         # 11. Extreme out-of-range / non-finite CSV tokens safely masked
         s11 = _run("11_extreme_spo2", {"raw_audio_uri": "m/tone.wav", "raw_audio_sha256": sha_tone, "spo2_uri": "m/spo2_ext.csv", "spo2_sha256": sha_extreme})

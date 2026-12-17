@@ -220,6 +220,84 @@ class WorkstreamBTimestampSyncTest {
             var resp = service.triggerQualityCheck(sessionId, new ApiDtos.QualityCheckRequest("R6_Composite_Hardened6B"), auth);
             assertThat(resp.validAudioPct()).isEqualTo(75.0f);
             verify(fastApiClient).qualityAudit(any());
+
+            // 4. P3-A Asymmetric audio > SpO2 (60s WAV + 10s SpO2): canonical timeline uses max(10, 60)=60s, NOT truncated 10s.
+            byte[] wav60Bytes = buildPcm16Wav(4000, 60 * 4000);
+            BlobStoragePort.StagedBlob stagedWav60 = storage.stageValidatedStream(
+                    new ByteArrayInputStream(wav60Bytes),
+                    8_000_000L,
+                    path -> streamValidator.validateAndExtractSampleRateHz(DomainEnums.StreamKind.RAW_AUDIO_WAV, path)
+            );
+            String wav60Key = LocalFilesystemBlobStorageAdapter.buildLogicalKey(sessionId, UUID.randomUUID(), "RAW_AUDIO_WAV");
+            storage.commitStagedBlob(stagedWav60, wav60Key);
+            StreamAssetEntity wav60Asset = new StreamAssetEntity(
+                    session, DomainEnums.StreamKind.RAW_AUDIO_WAV, wav60Key, stagedWav60.sha256Hex(), stagedWav60.byteSize(), 4000);
+
+            byte[] spo2Csv10 = "t_rel_s,spo2\n0,97.0\n9,96.0\n".getBytes(StandardCharsets.UTF_8);
+            BlobStoragePort.StagedBlob stagedSpo2 = storage.stageValidatedStream(
+                    new ByteArrayInputStream(spo2Csv10),
+                    1_000_000L,
+                    path -> streamValidator.validateAndExtractSampleRateHz(DomainEnums.StreamKind.SPO2_1HZ_CSV, path)
+            );
+            String spo2Key = LocalFilesystemBlobStorageAdapter.buildLogicalKey(sessionId, UUID.randomUUID(), "SPO2_1HZ_CSV");
+            storage.commitStagedBlob(stagedSpo2, spo2Key);
+            StreamAssetEntity spo2Asset = new StreamAssetEntity(
+                    session, DomainEnums.StreamKind.SPO2_1HZ_CSV, spo2Key, stagedSpo2.sha256Hex(), stagedSpo2.byteSize(), 1);
+
+            ReflectionTestUtils.setField(session, "syncSlope", 1.0);
+            ReflectionTestUtils.setField(session, "syncInterceptS", 0.0);
+            when(assetRepo.findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId)).thenReturn(List.of(wav60Asset, spo2Asset));
+
+            AppProperties limitedProps = new AppProperties(
+                    props.storage(),
+                    props.security(),
+                    props.async(),
+                    new AppProperties.InferenceProperties(true, "http://127.0.0.1:8090", "token-0123456789abcdef0123456789",
+                            1, 120, 50L * 4000L, 6144, 0.05, 0.01)
+            );
+            InferenceOrchestrationService boundedService = new InferenceOrchestrationService(
+                    sessionRepo,
+                    assetRepo,
+                    qcRepo,
+                    mock(ModelVersionRepository.class),
+                    mock(PredictionRunRepository.class),
+                    mock(PredictedEventIntervalRepository.class),
+                    storage,
+                    streamValidator,
+                    fastApiClient,
+                    audit,
+                    limitedProps,
+                    objectMapper,
+                    new SyncTaskExecutor(),
+                    txManager,
+                    mock(ObjectProvider.class),
+                    mock(ObjectProvider.class)
+            );
+            try {
+                // 60s WAV + 10s SpO2 requires 240,000 samples > 200,000 limit -> rejected pre-dispatch (never hidden by nSpo2=10)
+                assertThatThrownBy(() -> boundedService.triggerQualityCheck(sessionId, new ApiDtos.QualityCheckRequest("R6_Composite_Hardened6B"), auth))
+                        .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                        .satisfies(ex -> {
+                            var problem = (ApiExceptions.ApiProblemException) ex;
+                            assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
+                            assertThat(problem.getErrorCode()).isEqualTo("AUDIO_WORKLOAD_EXCEEDS_BUDGET");
+                        });
+
+                // 5. Positive intercept (+50.0) making 10s WAV disjoint from 10s SpO2 [0..10) fails closed 422
+                when(assetRepo.findAllBySession_SessionIdOrderByCreatedAtAsc(sessionId)).thenReturn(List.of(wavAsset, spo2Asset));
+                ReflectionTestUtils.setField(session, "syncInterceptS", 50.0);
+                assertThatThrownBy(() -> service.triggerQualityCheck(sessionId, new ApiDtos.QualityCheckRequest("R6_Composite_Hardened6B"), auth))
+                        .isInstanceOf(ApiExceptions.ApiProblemException.class)
+                        .satisfies(ex -> assertThat(((ApiExceptions.ApiProblemException) ex).getErrorCode())
+                                .isEqualTo("AUDIO_TIMELINE_SPARSE_OR_DISJOINT"));
+
+                // 6. Positive intercept (+5.0) overlapping SpO2 [0..10) and extending audio to 15s (60,000 samples <= 200,000) passes
+                ReflectionTestUtils.setField(session, "syncInterceptS", 5.0);
+                var respExtended = boundedService.triggerQualityCheck(sessionId, new ApiDtos.QualityCheckRequest("R6_Composite_Hardened6B"), auth);
+                assertThat(respExtended.validAudioPct()).isEqualTo(75.0f);
+            } finally {
+                boundedService.shutdownHeartbeatScheduler();
+            }
         } finally {
             service.shutdownHeartbeatScheduler();
         }
