@@ -277,13 +277,17 @@ public class SecurityConfig {
         String expectedAudience = oidcProperties != null && oidcProperties.expectedAudience() != null
                 ? oidcProperties.expectedAudience().trim()
                 : environment.getProperty("somnisense.security.oidc.expected-audience", "somnisense-advanced-api").trim();
+        String configuredIssuer = oidcProperties != null && oidcProperties.issuerUri() != null
+                && !oidcProperties.issuerUri().isBlank()
+                ? oidcProperties.issuerUri().trim()
+                : environment.getProperty("spring.security.oauth2.resourceserver.jwt.issuer-uri", "").trim();
         return token -> {
             Jwt jwt = delegate.decode(token);
             String iss = jwt.getClaimAsString("iss");
             if (allowLocalClaims && IdentityLifecycleService.LOCAL_DEV_ISSUER.equals(iss)) {
                 return jwt;
             }
-            OAuth2TokenValidatorResult res = OidcBffConfiguration.buildStrictResourceServerValidator(iss, expectedAudience)
+            OAuth2TokenValidatorResult res = OidcBffConfiguration.buildStrictResourceServerValidator(configuredIssuer, expectedAudience)
                     .validate(jwt);
             if (res.hasErrors()) {
                 var first = res.getErrors().iterator().next();

@@ -73,8 +73,15 @@ public final class AccountLifecycleFilter extends OncePerRequestFilter {
         IdentityLifecycleService.LifecycleDecision decision =
                 identityLifecycleService.evaluateRequestLifecycle(auth, path, request.getMethod(), requestedTenantHeader);
         if (!decision.allowed()) {
-            String resource = path.length() <= 160 ? path : "route:truncated";
-            auditService.recordIndependent(auth, "HTTP_" + request.getMethod(), resource, DomainEnums.AuditOutcome.DENY);
+            Authentication effectiveAuth = auth;
+            if (decision.authoritativeRoles() != null) {
+                effectiveAuth = refreshAuthoritiesIfSupported(auth, decision.authoritativeRoles());
+            }
+            String action = decision.auditAction() != null ? decision.auditAction() : ("HTTP_" + request.getMethod());
+            String resource = decision.auditResource() != null
+                    ? decision.auditResource()
+                    : (path.length() <= 160 ? path : "route:truncated");
+            auditService.recordIndependent(effectiveAuth, action, resource, DomainEnums.AuditOutcome.DENY);
             HttpStatus status = decision.httpStatus() != null ? decision.httpStatus() : HttpStatus.FORBIDDEN;
             ProblemDetail pd = ProblemDetail.forStatusAndDetail(status, decision.detail());
             pd.setTitle(decision.detail());
@@ -101,7 +108,7 @@ public final class AccountLifecycleFilter extends OncePerRequestFilter {
         }
     }
 
-    private static void refreshAuthoritiesIfSupported(
+    private static Authentication refreshAuthoritiesIfSupported(
             Authentication auth,
             java.util.List<org.springframework.security.core.GrantedAuthority> roles
     ) {
@@ -113,6 +120,7 @@ public final class AccountLifecycleFilter extends OncePerRequestFilter {
             );
             refreshed.setDetails(oauth2.getDetails());
             SecurityContextHolder.getContext().setAuthentication(refreshed);
+            return refreshed;
         } else if (auth instanceof JwtAuthenticationToken jwtAuth) {
             JwtAuthenticationToken refreshed = new JwtAuthenticationToken(
                     jwtAuth.getToken(),
@@ -121,7 +129,9 @@ public final class AccountLifecycleFilter extends OncePerRequestFilter {
             );
             refreshed.setDetails(jwtAuth.getDetails());
             SecurityContextHolder.getContext().setAuthentication(refreshed);
+            return refreshed;
         }
+        return auth;
     }
 
     private static URI safeInstanceUri(String rawUri) {

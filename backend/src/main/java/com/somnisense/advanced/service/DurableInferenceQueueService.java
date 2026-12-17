@@ -191,6 +191,15 @@ public class DurableInferenceQueueService {
                     List<UUID> rows = entityManager.createNativeQuery(
                                     "SELECT t.tenant_id FROM public.tenants t WHERE t.tenant_status = 'ACTIVE' ORDER BY t.created_at ASC, t.tenant_id ASC")
                             .getResultList();
+                    if (operationalMetrics != null) {
+                        Object[] snapshot = (Object[]) entityManager.createNativeQuery(
+                                        "SELECT count(*), coalesce(extract(epoch from (pg_catalog.clock_timestamp() - min(pr.created_at))), 0) "
+                                                + "FROM public.prediction_runs pr WHERE pr.job_status = 'QUEUED'")
+                                .getSingleResult();
+                        long depth = ((Number) snapshot[0]).longValue();
+                        long ageMillis = Math.max(0L, (long) (((Number) snapshot[1]).doubleValue() * 1000.0));
+                        operationalMetrics.queueSnapshot(depth, ageMillis);
+                    }
                     return rows == null ? List.of() : List.copyOf(rows);
                 }));
     }
@@ -199,21 +208,16 @@ public class DurableInferenceQueueService {
         if (tenantId == null) {
             return false;
         }
-        Object[] snapshot = DbContextHolder.runWithContext(DbExecutionContext.systemWorker(tenantId), () ->
-                readTx.execute(status -> (Object[]) entityManager.createNativeQuery(
+        Number claimable = DbContextHolder.runWithContext(DbExecutionContext.systemWorker(tenantId), () ->
+                readTx.execute(status -> (Number) entityManager.createNativeQuery(
                                 "SELECT count(*) FILTER (WHERE pr.attempt_count < pr.max_attempts "
                                         + "AND (pr.next_attempt_at IS NULL OR pr.next_attempt_at <= pg_catalog.clock_timestamp()) "
                                         + "AND (pr.worker_lease_token IS NULL "
-                                        + "OR (pr.lease_expires_at IS NOT NULL AND pr.lease_expires_at < pg_catalog.clock_timestamp()))), "
-                                        + "count(*), coalesce(extract(epoch from (pg_catalog.clock_timestamp() - min(pr.created_at))), 0) "
+                                        + "OR (pr.lease_expires_at IS NOT NULL AND pr.lease_expires_at < pg_catalog.clock_timestamp()))) "
                                         + "FROM public.prediction_runs pr "
                                         + "WHERE pr.job_status = 'QUEUED'")
                         .getSingleResult()));
-        long claimable = ((Number) snapshot[0]).longValue();
-        long depth = ((Number) snapshot[1]).longValue();
-        long ageMillis = Math.max(0L, (long) (((Number) snapshot[2]).doubleValue() * 1000.0));
-        if (operationalMetrics != null) operationalMetrics.tenantQueueSnapshot(tenantId, depth, ageMillis);
-        return claimable > 0L;
+        return claimable.longValue() > 0L;
     }
 
     public Optional<Duration> findNextDelayedRetryWait(UUID tenantId) {

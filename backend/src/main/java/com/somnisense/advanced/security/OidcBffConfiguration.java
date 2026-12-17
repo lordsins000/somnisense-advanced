@@ -318,7 +318,8 @@ public class OidcBffConfiguration {
         };
         OAuth2TokenValidator<Jwt> defaultWithIssuer = !isBlank(issuer)
                 ? JwtValidators.createDefaultWithIssuer(issuer.trim())
-                : JwtValidators.createDefault();
+                : jwt -> OAuth2TokenValidatorResult.failure(
+                        new OAuth2Error("invalid_token", "A configured OIDC issuer is required.", null));
         return new DelegatingOAuth2TokenValidator<>(defaultWithIssuer, strictResourceValidator);
     }
 

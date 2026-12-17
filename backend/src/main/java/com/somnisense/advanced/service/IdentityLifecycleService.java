@@ -69,18 +69,32 @@ public class IdentityLifecycleService {
             String errorCode,
             String detail,
             List<GrantedAuthority> authoritativeRoles,
-            DbExecutionContext dbContext
+            DbExecutionContext dbContext,
+            String auditAction,
+            String auditResource
     ) {
+        public LifecycleDecision(
+                boolean allowed,
+                HttpStatus httpStatus,
+                DomainEnums.AccountStatus status,
+                String errorCode,
+                String detail,
+                List<GrantedAuthority> authoritativeRoles,
+                DbExecutionContext dbContext
+        ) {
+            this(allowed, httpStatus, status, errorCode, detail, authoritativeRoles, dbContext, null, null);
+        }
+
         public static LifecycleDecision permit(DomainEnums.AccountStatus status) {
-            return new LifecycleDecision(true, HttpStatus.OK, status, null, null, null, null);
+            return new LifecycleDecision(true, HttpStatus.OK, status, null, null, null, null, null, null);
         }
 
         public static LifecycleDecision permit(DomainEnums.AccountStatus status, DbExecutionContext dbContext) {
-            return new LifecycleDecision(true, HttpStatus.OK, status, null, null, null, dbContext);
+            return new LifecycleDecision(true, HttpStatus.OK, status, null, null, null, dbContext, null, null);
         }
 
         public static LifecycleDecision permitWithRoles(DomainEnums.AccountStatus status, List<GrantedAuthority> roles) {
-            return new LifecycleDecision(true, HttpStatus.OK, status, null, null, roles, null);
+            return new LifecycleDecision(true, HttpStatus.OK, status, null, null, roles, null, null, null);
         }
 
         public static LifecycleDecision permitWithRolesAndContext(
@@ -88,15 +102,27 @@ public class IdentityLifecycleService {
                 List<GrantedAuthority> roles,
                 DbExecutionContext dbContext
         ) {
-            return new LifecycleDecision(true, HttpStatus.OK, status, null, null, roles, dbContext);
+            return new LifecycleDecision(true, HttpStatus.OK, status, null, null, roles, dbContext, null, null);
         }
 
         public static LifecycleDecision deny(DomainEnums.AccountStatus status, String code, String detail) {
-            return new LifecycleDecision(false, HttpStatus.FORBIDDEN, status, code, detail, null, null);
+            return new LifecycleDecision(false, HttpStatus.FORBIDDEN, status, code, detail, null, null, null, null);
         }
 
         public static LifecycleDecision deny(HttpStatus httpStatus, DomainEnums.AccountStatus status, String code, String detail) {
-            return new LifecycleDecision(false, httpStatus, status, code, detail, null, null);
+            return new LifecycleDecision(false, httpStatus, status, code, detail, null, null, null, null);
+        }
+
+        public static LifecycleDecision denyWithAudit(
+                HttpStatus httpStatus,
+                DomainEnums.AccountStatus status,
+                String code,
+                String detail,
+                List<GrantedAuthority> roles,
+                String auditAction,
+                String auditResource
+        ) {
+            return new LifecycleDecision(false, httpStatus, status, code, detail, roles, null, auditAction, auditResource);
         }
     }
 
@@ -464,15 +490,15 @@ public class IdentityLifecycleService {
         final UUID headerTid = explicitTenantId;
         return DbContextHolder.runWithContext(
                 DbExecutionContext.authResolver(user.getOidcIssuer(), user.getOidcSubject()),
-                () -> inReadTx(() -> buildActiveLifecycleDecision(user, actor, isOidcPrincipal, requestPath, headerTid))
+                () -> inReadTx(() -> buildActiveLifecycleDecision(user, actor, requestPath, method, headerTid))
         );
     }
 
     private LifecycleDecision buildActiveLifecycleDecision(
             UserEntity user,
             ResolvedActorIdentity actor,
-            boolean isOidcPrincipal,
             String requestPath,
+            String method,
             UUID explicitTenantId
     ) {
         List<PlatformRoleEntity> platformRoles = getPlatformRoles(user.getUserId());
@@ -526,14 +552,57 @@ public class IdentityLifecycleService {
                 null
         );
 
-        if (isOidcPrincipal || !LOCAL_DEV_ISSUER.equals(actor.issuer())
-                || (explicitTenantId != null && projectedRoleTokens.isEmpty())) {
-            List<GrantedAuthority> authorities = projectedRoleTokens.stream()
-                    .<GrantedAuthority>map(SimpleGrantedAuthority::new)
-                    .toList();
-            return LifecycleDecision.permitWithRolesAndContext(DomainEnums.AccountStatus.ACTIVE, authorities, dbContext);
+        List<GrantedAuthority> authorities = projectedRoleTokens.stream()
+                .<GrantedAuthority>map(SimpleGrantedAuthority::new)
+                .toList();
+
+        if (!hasSystemAdmin && isAdminGovernancePath(requestPath)) {
+            return LifecycleDecision.denyWithAudit(
+                    HttpStatus.FORBIDDEN,
+                    DomainEnums.AccountStatus.ACTIVE,
+                    "ADMIN_ROLE_REQUIRED",
+                    "Active platform system_admin privilege required.",
+                    authorities,
+                    "ADMIN_GOVERNANCE_ACCESS",
+                    "system:admin"
+            );
         }
-        return LifecycleDecision.permit(DomainEnums.AccountStatus.ACTIVE, dbContext);
+
+        if (explicitTenantId == null && resolvedTenantId == null && "POST".equalsIgnoreCase(method)) {
+            if ("/api/v1/sessions".equals(requestPath)) {
+                return LifecycleDecision.denyWithAudit(
+                        HttpStatus.FORBIDDEN,
+                        DomainEnums.AccountStatus.ACTIVE,
+                        "TENANT_MEMBERSHIP_REQUIRED",
+                        "Active researcher membership in target tenant required before creating a session.",
+                        authorities,
+                        "SESSION_CREATE",
+                        "tenant:" + DEFAULT_RESEARCH_TENANT_ID
+                );
+            }
+            if (!hasSystemAdmin && "/api/v1/patients".equals(requestPath)) {
+                return LifecycleDecision.denyWithAudit(
+                        HttpStatus.FORBIDDEN,
+                        DomainEnums.AccountStatus.ACTIVE,
+                        "TENANT_MEMBERSHIP_REQUIRED",
+                        "Active researcher or system_admin privilege in target tenant required before creating a patient.",
+                        authorities,
+                        "PATIENT_CREATE",
+                        "tenant:" + DEFAULT_RESEARCH_TENANT_ID
+                );
+            }
+        }
+
+        return LifecycleDecision.permitWithRolesAndContext(DomainEnums.AccountStatus.ACTIVE, authorities, dbContext);
+    }
+
+    private static boolean isAdminGovernancePath(String path) {
+        return path != null && (
+                "/api/v1/admin".equals(path)
+                        || path.startsWith("/api/v1/admin/")
+                        || "/api/v1/audit-logs".equals(path)
+                        || path.startsWith("/api/v1/audit-logs/")
+        );
     }
 
     private static boolean isAdminPatientLinkPath(String path) {
