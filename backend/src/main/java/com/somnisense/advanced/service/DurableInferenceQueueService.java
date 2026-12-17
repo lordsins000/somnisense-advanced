@@ -213,7 +213,7 @@ public class DurableInferenceQueueService {
                                 "SELECT count(*) FILTER (WHERE pr.attempt_count < pr.max_attempts "
                                         + "AND (pr.next_attempt_at IS NULL OR pr.next_attempt_at <= pg_catalog.clock_timestamp()) "
                                         + "AND (pr.worker_lease_token IS NULL "
-                                        + "OR (pr.lease_expires_at IS NOT NULL AND pr.lease_expires_at < pg_catalog.clock_timestamp()))), "
+                                        + "OR (pr.lease_expires_at IS NOT NULL AND pr.lease_expires_at < pg_catalog.clock_timestamp()))) "
                                         + "FROM public.prediction_runs pr "
                                         + "WHERE pr.job_status = 'QUEUED'")
                         .getSingleResult()));
