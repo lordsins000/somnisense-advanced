@@ -38,6 +38,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -123,6 +124,7 @@ class M5PatientPortalAdversarialIntegrationTest {
     @AfterEach
     void resetThreadContext() {
         DbContextHolder.clear();
+        Mockito.reset(patientConsentServiceSpy, patientRepositorySpy, txManager);
     }
 
     @Test
@@ -238,19 +240,22 @@ class M5PatientPortalAdversarialIntegrationTest {
 
         // 8. Projection exception followed by another request on same thread/connection pool restores context cleanly
         java.util.concurrent.atomic.AtomicBoolean throwFault = new java.util.concurrent.atomic.AtomicBoolean(true);
-        doAnswer(inv -> {
-            if (throwFault.get()) {
-                throw new IllegalStateException("Injected projection fault");
-            }
-            return inv.callRealMethod();
-        }).when(patientRepositorySpy).findById(patAId);
+        try {
+            doAnswer(inv -> {
+                if (throwFault.get()) {
+                    throw new IllegalStateException("Injected projection fault");
+                }
+                return inv.callRealMethod();
+            }).when(patientRepositorySpy).findById(patAId);
 
-        mockMvc.perform(get("/api/v1/patient/summary")
-                        .header("Authorization", "Bearer " + patAJwt))
-                .andExpect(status().isInternalServerError());
-        assertThat(DbContextHolder.get()).isNull();
-
-        throwFault.set(false);
+            mockMvc.perform(get("/api/v1/patient/summary")
+                            .header("Authorization", "Bearer " + patAJwt))
+                    .andExpect(status().isInternalServerError());
+            assertThat(DbContextHolder.get()).isNull();
+        } finally {
+            throwFault.set(false);
+            Mockito.reset(patientRepositorySpy);
+        }
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessB)
                         .header("Authorization", "Bearer " + patBJwt))
                 .andExpect(status().isOk())
@@ -299,63 +304,77 @@ class M5PatientPortalAdversarialIntegrationTest {
         CountDownLatch snapshotStarted = new CountDownLatch(1);
         CountDownLatch postCheckpointWithdraw = new CountDownLatch(1);
 
-        doAnswer(inv -> {
-            int n = linkCalls.incrementAndGet();
-            Object result = inv.callRealMethod();
-            if (n == 1) {
-                afterStep1.countDown();
-                assertThat(withdrawalCommitted.await(10, TimeUnit.SECONDS)).isTrue();
-            } else if (n == 4) {
-                snapshotStarted.countDown();
-                assertThat(postCheckpointWithdraw.await(10, TimeUnit.SECONDS)).isTrue();
+        try {
+            doAnswer(inv -> {
+                int n = linkCalls.incrementAndGet();
+                Object result = inv.callRealMethod();
+                if (n == 1) {
+                    afterStep1.countDown();
+                    assertThat(withdrawalCommitted.await(10, TimeUnit.SECONDS)).isTrue();
+                } else if (n == 4) {
+                    snapshotStarted.countDown();
+                    assertThat(postCheckpointWithdraw.await(10, TimeUnit.SECONDS)).isTrue();
+                }
+                return result;
+            }).when(patientConsentServiceSpy).findSingleActiveLinkForPatient(patUserId);
+
+            var patAuth = new UsernamePasswordAuthenticationToken(
+                    "adv_conc_pat", "n/a", List.of(new SimpleGrantedAuthority("ROLE_patient")));
+
+            try (var pool = Executors.newSingleThreadExecutor()) {
+                try {
+                    Future<?> projected = pool.submit(() ->
+                            DbContextHolder.runWithContext(
+                                    DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_conc_pat", Set.of("ROLE_patient"), null, null),
+                                    () -> summaryService.getOwnSessionSummary(sessId, patAuth)
+                            )
+                    );
+                    assertThat(afterStep1.await(10, TimeUnit.SECONDS)).isTrue();
+
+                    // Commit consent withdrawal concurrently BEFORE Step 2 projectionReadTx checkpoint executes
+                    mockMvc.perform(post("/api/v1/patient/consent/withdraw")
+                                    .header("Authorization", "Bearer " + patJwt))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.effectiveStatus").value("WITHDRAWN"));
+                    withdrawalCommitted.countDown();
+
+                    assertThatThrownBy(() -> projected.get(15, TimeUnit.SECONDS))
+                            .hasCauseInstanceOf(ApiExceptions.ApiProblemException.class)
+                            .hasMessageContaining("Active PORTAL_SUMMARY_READ consent is required");
+                } finally {
+                    afterStep1.countDown();
+                    withdrawalCommitted.countDown();
+                }
             }
-            return result;
-        }).when(patientConsentServiceSpy).findSingleActiveLinkForPatient(patUserId);
 
-        var patAuth = new UsernamePasswordAuthenticationToken(
-                "adv_conc_pat", "n/a", List.of(new SimpleGrantedAuthority("ROLE_patient")));
+            // Phase B: Re-grant, then withdraw AFTER projectionReadTx REPEATABLE READ snapshot begins ->
+            // in-flight TX uses its already-authorized snapshot; subsequent call denies immediately.
+            grantConsent(resJwt, TENANT_A, patId);
 
-        try (var pool = Executors.newSingleThreadExecutor()) {
-            Future<?> projected = pool.submit(() ->
-                    DbContextHolder.runWithContext(
-                            DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_conc_pat", Set.of("ROLE_patient"), null, null),
-                            () -> summaryService.getOwnSessionSummary(sessId, patAuth)
-                    )
-            );
-            assertThat(afterStep1.await(10, TimeUnit.SECONDS)).isTrue();
+            try (var pool = Executors.newSingleThreadExecutor()) {
+                try {
+                    Future<?> inFlight = pool.submit(() ->
+                            DbContextHolder.runWithContext(
+                                    DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_conc_pat", Set.of("ROLE_patient"), null, null),
+                                    () -> summaryService.getOwnSessionSummary(sessId, patAuth)
+                            )
+                    );
+                    assertThat(snapshotStarted.await(10, TimeUnit.SECONDS)).isTrue();
 
-            // Commit consent withdrawal concurrently BEFORE Step 2 projectionReadTx checkpoint executes
-            mockMvc.perform(post("/api/v1/patient/consent/withdraw")
-                            .header("Authorization", "Bearer " + patJwt))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.effectiveStatus").value("WITHDRAWN"));
-            withdrawalCommitted.countDown();
+                    mockMvc.perform(post("/api/v1/patient/consent/withdraw")
+                                    .header("Authorization", "Bearer " + patJwt))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.effectiveStatus").value("WITHDRAWN"));
+                    postCheckpointWithdraw.countDown();
 
-            assertThatThrownBy(() -> projected.get(15, TimeUnit.SECONDS))
-                    .hasCauseInstanceOf(ApiExceptions.ApiProblemException.class)
-                    .hasMessageContaining("Active PORTAL_SUMMARY_READ consent is required");
-        }
-
-        // Phase B: Re-grant, then withdraw AFTER projectionReadTx REPEATABLE READ snapshot begins ->
-        // in-flight TX uses its already-authorized snapshot; subsequent call denies immediately.
-        grantConsent(resJwt, TENANT_A, patId);
-
-        try (var pool = Executors.newSingleThreadExecutor()) {
-            Future<?> inFlight = pool.submit(() ->
-                    DbContextHolder.runWithContext(
-                            DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_conc_pat", Set.of("ROLE_patient"), null, null),
-                            () -> summaryService.getOwnSessionSummary(sessId, patAuth)
-                    )
-            );
-            assertThat(snapshotStarted.await(10, TimeUnit.SECONDS)).isTrue();
-
-            mockMvc.perform(post("/api/v1/patient/consent/withdraw")
-                            .header("Authorization", "Bearer " + patJwt))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.effectiveStatus").value("WITHDRAWN"));
-            postCheckpointWithdraw.countDown();
-
-            assertThat(inFlight.get(15, TimeUnit.SECONDS)).isNotNull();
+                    assertThat(inFlight.get(15, TimeUnit.SECONDS)).isNotNull();
+                } finally {
+                    snapshotStarted.countDown();
+                    postCheckpointWithdraw.countDown();
+                }
+            }
+        } finally {
+            Mockito.reset(patientConsentServiceSpy);
         }
 
         mockMvc.perform(get("/api/v1/patient/summary/sessions/" + sessId)
@@ -386,36 +405,44 @@ class M5PatientPortalAdversarialIntegrationTest {
                     java.util.concurrent.atomic.AtomicBoolean trapNextProjection = new java.util.concurrent.atomic.AtomicBoolean(true);
                     CountDownLatch beforeProjectionCheckpoint = new CountDownLatch(1);
                     CountDownLatch mutationCommitted = new CountDownLatch(1);
-                    doAnswer(inv -> {
-                        TransactionDefinition def = inv.getArgument(0);
-                        if (def != null
-                                && def.getIsolationLevel() == TransactionDefinition.ISOLATION_REPEATABLE_READ
-                                && trapNextProjection.compareAndSet(true, false)) {
-                            beforeProjectionCheckpoint.countDown();
-                            assertThat(mutationCommitted.await(10, TimeUnit.SECONDS)).isTrue();
-                        }
-                        return inv.callRealMethod();
-                    }).when(txManager).getTransaction(any());
-
-                    try (var pool = Executors.newSingleThreadExecutor()) {
-                        Future<com.somnisense.advanced.web.ApiDtos.PatientPortalSummaryResponse> future = pool.submit(() ->
-                                DbContextHolder.runWithContext(
-                                        DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_chk_pat", Set.of("ROLE_patient"), null, null),
-                                        () -> summaryService.getOwnPortalSummary(patAuth)
-                                )
-                        );
-                        try {
-                            assertThat(beforeProjectionCheckpoint.await(10, TimeUnit.SECONDS)).isTrue();
-                            concurrentMutation.run();
-                            mutationCommitted.countDown();
-                            var resp = future.get(15, TimeUnit.SECONDS);
-                            onSuccess.accept(resp);
-                        } catch (Exception ex) {
-                            if (ex instanceof java.util.concurrent.ExecutionException ee && ee.getCause() instanceof RuntimeException re) {
-                                throw re;
+                    try {
+                        doAnswer(inv -> {
+                            TransactionDefinition def = inv.getArgument(0);
+                            if (def != null
+                                    && def.getIsolationLevel() == TransactionDefinition.ISOLATION_REPEATABLE_READ
+                                    && trapNextProjection.compareAndSet(true, false)) {
+                                beforeProjectionCheckpoint.countDown();
+                                assertThat(mutationCommitted.await(10, TimeUnit.SECONDS)).isTrue();
                             }
-                            throw new RuntimeException(ex);
+                            return inv.callRealMethod();
+                        }).when(txManager).getTransaction(any());
+
+                        try (var pool = Executors.newSingleThreadExecutor()) {
+                            try {
+                                Future<com.somnisense.advanced.web.ApiDtos.PatientPortalSummaryResponse> future = pool.submit(() ->
+                                        DbContextHolder.runWithContext(
+                                                DbExecutionContext.authenticatedUser(TENANT_A, patUserId, "adv_chk_pat", Set.of("ROLE_patient"), null, null),
+                                                () -> summaryService.getOwnPortalSummary(patAuth)
+                                        )
+                                );
+                                assertThat(beforeProjectionCheckpoint.await(10, TimeUnit.SECONDS)).isTrue();
+                                concurrentMutation.run();
+                                mutationCommitted.countDown();
+                                var resp = future.get(15, TimeUnit.SECONDS);
+                                onSuccess.accept(resp);
+                            } catch (Exception ex) {
+                                if (ex instanceof java.util.concurrent.ExecutionException ee && ee.getCause() instanceof RuntimeException re) {
+                                    throw re;
+                                }
+                                throw new RuntimeException(ex);
+                            } finally {
+                                beforeProjectionCheckpoint.countDown();
+                                mutationCommitted.countDown();
+                            }
                         }
+                    } finally {
+                        trapNextProjection.set(false);
+                        Mockito.reset(txManager);
                     }
                 };
 

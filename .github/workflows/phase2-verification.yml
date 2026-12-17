@@ -90,77 +90,36 @@ jobs:
 
       - name: Sanitize Surefire evidence and require zero failures
         if: always()
-        shell: bash
+        shell: pwsh
         env:
           TEST_OUTCOME: ${{ steps.java_pg19.outcome }}
         run: |
-          set -euo pipefail
-          artifact_root=backend/target/phase2-artifacts/ubuntu
-          dest="$artifact_root/surefire"
-          mkdir -p "$dest"
-          cp "$RUNNER_TEMP/migration-sha256.txt" "$artifact_root/migration-sha256.txt" || true
-          python3 - <<'PY'
-          from pathlib import Path
-          import os, re, sys
-          import xml.etree.ElementTree as ET
-
-          root = Path('backend/target/surefire-reports')
-          artifact_root = Path('backend/target/phase2-artifacts/ubuntu')
-          dest = artifact_root / 'surefire'
-          files = sorted(root.glob('TEST-*-phase2-ubuntu.xml')) if root.exists() else []
-          patterns = [
-              (re.compile(r'(?i)(password|passwd|token|secret|credential|authorization|api[_-]?key)(\s*[=:]\s*)[^\s,;]+'), r'\1\2[REDACTED]'),
-              (re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*'), 'Bearer [REDACTED]'),
-              (re.compile(r'(?i)jdbc:[^\s]+'), 'jdbc:[REDACTED]'),
-          ]
-          def scrub(value):
-              for key, replacement in [('GITHUB_WORKSPACE','<workspace>'), ('RUNNER_TEMP','<runner-temp>'), ('HOME','<home>'), ('JAVA_HOME','<java-home>'), ('MAVEN_HOME','<maven-home>')]:
-                  value = value.replace(os.environ.get(key, '\0'), replacement) if os.environ.get(key) else value
-              for pattern, replacement in patterns:
-                  value = pattern.sub(replacement, value)
-              return value
-
-          total = failures = errors = skipped = 0
-          rows = []
-          for file in files:
-              tree = ET.parse(file)
-              suite_nodes = list(tree.getroot().iter('testsuite')) if tree.getroot().tag == 'testsuites' else [tree.getroot()]
-              for suite in suite_nodes:
-                  t = int(suite.attrib.get('tests', '0')); f = int(suite.attrib.get('failures', '0'))
-                  e = int(suite.attrib.get('errors', '0')); s = int(suite.attrib.get('skipped', '0'))
-                  total += t; failures += f; errors += e; skipped += s
-                  rows.append(f"| {suite.attrib.get('name', file.name)} | {t} | {t-f-e-s} | {f} | {e} | {s} |")
-              for node in list(tree.getroot().iter('properties')) + list(tree.getroot().iter('system-out')) + list(tree.getroot().iter('system-err')):
-                  parent = next((p for p in tree.getroot().iter() if node in list(p)), None)
-                  if parent is not None: parent.remove(node)
-              for node in tree.getroot().iter():
-                  node.attrib.update({k: scrub(v) for k, v in node.attrib.items()})
-                  if node.text: node.text = scrub(node.text)
-                  if node.tail: node.tail = scrub(node.tail)
-              ET.indent(tree, space='  ')
-              tree.write(dest / file.name, encoding='utf-8', xml_declaration=True)
-
-          passed = total - failures - errors - skipped
-          summary = [
-              '## Phase 2 Ubuntu PG19 Java Regression', '',
-              f"Maven outcome: **{os.environ.get('TEST_OUTCOME', 'unknown')}** | Reports: **{len(files)}**", '',
-              '| Test suite | Tests | Passed | Failures | Errors | Skipped |', '|---|---:|---:|---:|---:|---:|',
-              *rows, f'| **Total** | **{total}** | **{passed}** | **{failures}** | **{errors}** | **{skipped}** |'
-          ]
-          text = '\n'.join(summary) + '\n'
-          (artifact_root / 'summary.md').write_text(text, encoding='utf-8')
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream: stream.write(text)
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
-              stream.write(f'P2_XML_COUNT={len(files)}\nP2_TESTS={total}\nP2_PROBLEMS={failures+errors+skipped}\n')
-          test_outcome = os.environ.get('TEST_OUTCOME', 'unknown')
-          problems = failures + errors + skipped
-          if test_outcome != 'success' or len(files) != 42 or total < 1 or problems != 0:
-              print(
-                  f'Phase 2 Ubuntu PG19 verification failed: outcome={test_outcome} reports={len(files)} tests={total} problems={problems}',
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          PY
+          $ErrorActionPreference = 'Stop'
+          $artifactRoot = 'backend/target/phase2-artifacts/ubuntu'
+          $dest = Join-Path $artifactRoot 'surefire'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $shaFile = Join-Path $env:RUNNER_TEMP 'migration-sha256.txt'
+          if (Test-Path $shaFile) {
+            Copy-Item -Path $shaFile -Destination (Join-Path $artifactRoot 'migration-sha256.txt') -Force
+          }
+          $summaryPath = Join-Path $artifactRoot 'summary.md'
+          $summaryJson = & '.github/scripts/sanitize-surefire.ps1' `
+            -InputDir 'backend/target/surefire-reports' `
+            -OutputDir $dest `
+            -ReportFilter 'TEST-*-phase2-ubuntu.xml' `
+            -SummaryFile $summaryPath `
+            -SummaryTitle 'Phase 2 Ubuntu PG19 Java Regression' `
+            -MavenOutcome $env:TEST_OUTCOME
+          $summary = $summaryJson | ConvertFrom-Json
+          Get-Content -Path $summaryPath -Raw | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          @(
+            "P2_XML_COUNT=$($summary.reports)"
+            "P2_TESTS=$($summary.tests)"
+            "P2_PROBLEMS=$($summary.problems)"
+          ) | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+          if ($env:TEST_OUTCOME -ne 'success' -or $summary.reports -ne 42 -or $summary.tests -lt 1 -or $summary.problems -ne 0) {
+            throw "Phase 2 Ubuntu PG19 verification failed: outcome=$env:TEST_OUTCOME reports=$($summary.reports) tests=$($summary.tests) problems=$($summary.problems)"
+          }
 
       - name: Upload Ubuntu Java evidence
         if: always()
@@ -226,8 +185,16 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $artifactRoot = 'backend/target/phase2-artifacts/windows'
           $dest = Join-Path $artifactRoot 'surefire'
-          $summaryJson = & '.github/scripts/sanitize-windows-surefire.ps1' -InputDir 'backend/target/surefire-reports' -OutputDir $dest -ReportFilter 'TEST-*-phase2-windows.xml'
+          $summaryPath = Join-Path $artifactRoot 'summary.md'
+          $summaryJson = & '.github/scripts/sanitize-surefire.ps1' `
+            -InputDir 'backend/target/surefire-reports' `
+            -OutputDir $dest `
+            -ReportFilter 'TEST-*-phase2-windows.xml' `
+            -SummaryFile $summaryPath `
+            -SummaryTitle 'Phase 2 Windows Unit, Storage & Security Regression' `
+            -MavenOutcome $env:WIN_TEST_OUTCOME
           $summary = $summaryJson | ConvertFrom-Json
+          Get-Content -Path $summaryPath -Raw | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
           if ($env:WIN_TEST_OUTCOME -ne 'success' -or $summary.reports -ne 20 -or $summary.tests -lt 1 -or $summary.problems -ne 0) {
             throw "Windows Phase 2 verification failed: outcome=$env:WIN_TEST_OUTCOME reports=$($summary.reports) tests=$($summary.tests) problems=$($summary.problems)"
           }

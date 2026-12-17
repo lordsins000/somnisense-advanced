@@ -13,7 +13,7 @@ import pytest
 def _require_powershell() -> str:
     shell = shutil.which("pwsh") or shutil.which("powershell")
     if shell is None:
-        pytest.fail("PowerShell/pwsh must be installed to execute sanitize-windows-surefire.ps1")
+        pytest.fail("PowerShell/pwsh must be installed to execute sanitize-surefire.ps1")
     return shell
 
 
@@ -22,11 +22,15 @@ def _run_sanitizer(
     out_dir: Path,
     runner_temp: str,
     *,
+    report_filter: str = "TEST-*-phase2-windows.xml",
     max_file_bytes: int | None = None,
+    summary_file: Path | None = None,
+    summary_title: str | None = None,
+    maven_outcome: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     shell = _require_powershell()
     repo_root = Path(__file__).resolve().parents[2]
-    script = repo_root / ".github" / "scripts" / "sanitize-windows-surefire.ps1"
+    script = repo_root / ".github" / "scripts" / "sanitize-surefire.ps1"
     assert script.is_file(), f"Missing script: {script}"
 
     env = dict(os.environ)
@@ -44,10 +48,16 @@ def _run_sanitizer(
         "-OutputDir",
         str(out_dir),
         "-ReportFilter",
-        "TEST-*-phase2-windows.xml",
+        report_filter,
     ]
     if max_file_bytes is not None:
         cmd.extend(["-MaxFileBytes", str(max_file_bytes)])
+    if summary_file is not None:
+        cmd.extend(["-SummaryFile", str(summary_file)])
+    if summary_title is not None:
+        cmd.extend(["-SummaryTitle", summary_title])
+    if maven_outcome is not None:
+        cmd.extend(["-MavenOutcome", maven_outcome])
 
     return subprocess.run(cmd, env=env, capture_output=True, text=True)
 
@@ -184,3 +194,80 @@ def test_windows_surefire_sanitizer_prohibits_dtd_and_rejects_malformed_or_overs
     )
     big_proc = _run_sanitizer(big_in, tmp_path / "big_out", str(tmp_path), max_file_bytes=256)
     assert big_proc.returncode != 0
+
+
+def test_ubuntu_mode_testsuites_wrapper_forward_slash_paths_and_summary_parity(
+    tmp_path: Path,
+) -> None:
+    in_dir = tmp_path / "ubuntu_in"
+    out_dir = tmp_path / "ubuntu_out"
+    summary_md = tmp_path / "ubuntu_artifacts" / "summary.md"
+    in_dir.mkdir(parents=True)
+
+    fake_win_temp = r"C:\fake\runner\work\_temp"
+    fake_forward_temp = "C:/fake/runner/work/_temp"
+    xml_payload = f"""<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="com.somnisense.advanced.UbuntuSuiteA" tests="2" failures="1" errors="0" skipped="0" time="0.30">
+    <testcase name="passingCase" classname="com.somnisense.advanced.UbuntuSuiteA" time="0.10"/>
+    <testcase name="jsonSecretCase" classname="com.somnisense.advanced.UbuntuSuiteA" time="0.20">
+      <failure message='path={fake_forward_temp}/logs {{"client_secret":"HostileSecret1!","id_token":"HostileIdTok2!"}}' type="AssertionError">trace</failure>
+    </testcase>
+  </testsuite>
+  <testsuite name="com.somnisense.advanced.UbuntuSuiteB" tests="1" failures="0" errors="0" skipped="0" time="0.05">
+    <testcase name="cleanCase" classname="com.somnisense.advanced.UbuntuSuiteB" time="0.05"/>
+  </testsuite>
+</testsuites>
+"""
+    (in_dir / "TEST-Ubuntu-phase2-ubuntu.xml").write_text(xml_payload, encoding="utf-8")
+
+    proc = _run_sanitizer(
+        in_dir,
+        out_dir,
+        fake_win_temp,
+        report_filter="TEST-*-phase2-ubuntu.xml",
+        summary_file=summary_md,
+        summary_title="Phase 2 Ubuntu PG19 Java Regression",
+        maven_outcome="failure",
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    summary = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert summary["reports"] == 1
+    assert summary["tests"] == 3
+    assert summary["passed"] == 2
+    assert summary["failures"] == 1
+    assert summary["problems"] == 1
+
+    sanitized = (out_dir / "TEST-Ubuntu-phase2-ubuntu.xml").read_text(encoding="utf-8")
+    assert "HostileSecret1!" not in sanitized
+    assert "HostileIdTok2!" not in sanitized
+    assert fake_forward_temp not in sanitized
+    assert not sanitized.startswith("\ufeff")
+    tree = ET.fromstring(sanitized)
+    fail_msg = tree.find("./testsuite/testcase/failure").attrib["message"]
+    assert '"client_secret":"[REDACTED]"' in fail_msg
+    assert '"id_token":"[REDACTED]"' in fail_msg
+    assert "<runner-temp>/logs" in fail_msg
+
+    summary_text = summary_md.read_text(encoding="utf-8")
+    assert "## Phase 2 Ubuntu PG19 Java Regression" in summary_text
+    assert "| com.somnisense.advanced.UbuntuSuiteA | 2 | 1 | 1 | 0 | 0 |" in summary_text
+    assert "| com.somnisense.advanced.UbuntuSuiteB | 1 | 1 | 0 | 0 | 0 |" in summary_text
+    assert "| **Total** | **3** | **2** | **1** | **0** | **0** |" in summary_text
+
+    # Ubuntu filter must also enforce DTD prohibition & size limit cleanly
+    dtd_in = tmp_path / "ubuntu_dtd"
+    dtd_in.mkdir()
+    (dtd_in / "TEST-Dtd-phase2-ubuntu.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE testsuite SYSTEM "http://127.0.0.1:9999/evil.dtd">\n'
+        '<testsuite name="Evil" tests="1" failures="0" errors="0" skipped="0" time="0.1"/>\n',
+        encoding="utf-8",
+    )
+    assert _run_sanitizer(
+        dtd_in,
+        tmp_path / "ubuntu_dtd_out",
+        fake_win_temp,
+        report_filter="TEST-*-phase2-ubuntu.xml",
+    ).returncode != 0

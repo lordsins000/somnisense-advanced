@@ -91,12 +91,10 @@ public class SessionService {
         this.writeTx = new TransactionTemplate(txManager);
     }
 
-    @Transactional
     public ApiDtos.SessionResponse createSession(ApiDtos.CreateSessionRequest req, Authentication auth) {
         return createSession(req, auth, null);
     }
 
-    @Transactional
     public ApiDtos.SessionResponse createSession(ApiDtos.CreateSessionRequest req, Authentication auth, UUID requestedTenantId) {
         if (req.cohortOrigin() == DomainEnums.CohortOrigin.MESA) {
             throw new ApiExceptions.InvalidRequestException(
@@ -124,55 +122,58 @@ public class SessionService {
             throw new ApiExceptions.InvalidRequestException("INVALID_DURATION", "durationSeconds must be finite and within [0.0, 172800.0].");
         }
 
+        // Sequential non-overlapping transactions keep DENY audits safe even under HikariCP pool size 1.
         TenantEntity targetTenant = identityLifecycleService.resolveActiveTenantForSessionWrite(auth, requestedTenantId);
-        PatientEntity patient = patientRepository.findByPatientPseudonym(req.patientPseudonym())
-                .map(existing -> {
-                    UUID existingTenantId = tenantPatientLinkRepository.findByPatient_PatientId(existing.getPatientId())
-                            .map(link -> link.getTenant().getTenantId())
-                            .orElse(existing.getTenantId());
-                    if (existingTenantId != null && !existingTenantId.equals(targetTenant.getTenantId())) {
-                        throw new ApiExceptions.ConflictException(
-                                "PATIENT_PSEUDONYM_UNAVAILABLE",
-                                "Patient pseudonym is already registered."
-                        );
-                    }
-                    if (existing.getCohortOrigin() != req.cohortOrigin()) {
-                        throw new ApiExceptions.ConflictException(
-                                "PATIENT_COHORT_CONFLICT",
-                                "Pseudonym already exists under a different cohortOrigin."
-                        );
-                    }
-                    return existing;
-                })
-                .orElseGet(() -> {
-                    try {
-                        // V12 AFTER INSERT trigger trg_patients_sync_tenant_link populates tenant_patient_links atomically.
-                        return patientRepository.saveAndFlush(
-                                new PatientEntity(req.patientPseudonym(), req.cohortOrigin(), targetTenant.getTenantId())
-                        );
-                    } catch (DataIntegrityViolationException ex) {
-                        throw new ApiExceptions.ConflictException(
-                                "PATIENT_PSEUDONYM_UNAVAILABLE",
-                                "Patient pseudonym is already registered."
-                        );
-                    }
-                });
+        return writeTx.execute(status -> {
+            PatientEntity patient = patientRepository.findByPatientPseudonym(req.patientPseudonym())
+                    .map(existing -> {
+                        UUID existingTenantId = tenantPatientLinkRepository.findByPatient_PatientId(existing.getPatientId())
+                                .map(link -> link.getTenant().getTenantId())
+                                .orElse(existing.getTenantId());
+                        if (existingTenantId != null && !existingTenantId.equals(targetTenant.getTenantId())) {
+                            throw new ApiExceptions.ConflictException(
+                                    "PATIENT_PSEUDONYM_UNAVAILABLE",
+                                    "Patient pseudonym is already registered."
+                            );
+                        }
+                        if (existing.getCohortOrigin() != req.cohortOrigin()) {
+                            throw new ApiExceptions.ConflictException(
+                                    "PATIENT_COHORT_CONFLICT",
+                                    "Pseudonym already exists under a different cohortOrigin."
+                            );
+                        }
+                        return existing;
+                    })
+                    .orElseGet(() -> {
+                        try {
+                            // V12 AFTER INSERT trigger trg_patients_sync_tenant_link populates tenant_patient_links atomically.
+                            return patientRepository.saveAndFlush(
+                                    new PatientEntity(req.patientPseudonym(), req.cohortOrigin(), targetTenant.getTenantId())
+                            );
+                        } catch (DataIntegrityViolationException ex) {
+                            throw new ApiExceptions.ConflictException(
+                                    "PATIENT_PSEUDONYM_UNAVAILABLE",
+                                    "Patient pseudonym is already registered."
+                            );
+                        }
+                    });
 
-        // V12 AFTER INSERT trigger trg_recording_sessions_sync_tenant_map populates session_tenant_map atomically on flush.
-        RecordingSessionEntity saved = sessionRepository.saveAndFlush(new RecordingSessionEntity(
-                patient,
-                auth.getName(),
-                req.syncContract(),
-                req.syncSlope(),
-                req.syncInterceptS(),
-                req.durationSeconds(),
-                targetTenant.getTenantId()
-        ));
-        identityLifecycleService.findActorUser(auth).ifPresent(actorUser ->
-                sessionOwnerUserMapRepository.save(new SessionOwnerUserMapEntity(saved.getSessionId(), actorUser.getUserId()))
-        );
-        auditService.record(auth, "SESSION_CREATE", "session:" + saved.getSessionId(), DomainEnums.AuditOutcome.ALLOW);
-        return toSessionResponse(saved, List.of());
+            // V12 AFTER INSERT trigger trg_recording_sessions_sync_tenant_map populates session_tenant_map atomically on flush.
+            RecordingSessionEntity saved = sessionRepository.saveAndFlush(new RecordingSessionEntity(
+                    patient,
+                    auth.getName(),
+                    req.syncContract(),
+                    req.syncSlope(),
+                    req.syncInterceptS(),
+                    req.durationSeconds(),
+                    targetTenant.getTenantId()
+            ));
+            identityLifecycleService.findActorUser(auth).ifPresent(actorUser ->
+                    sessionOwnerUserMapRepository.save(new SessionOwnerUserMapEntity(saved.getSessionId(), actorUser.getUserId()))
+            );
+            auditService.record(auth, "SESSION_CREATE", "session:" + saved.getSessionId(), DomainEnums.AuditOutcome.ALLOW);
+            return toSessionResponse(saved, List.of());
+        });
     }
 
     @Transactional
