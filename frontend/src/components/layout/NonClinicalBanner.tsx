@@ -14,9 +14,6 @@ export function NonClinicalBanner() {
             NON-CLINICAL RESEARCH PROTOTYPE ONLY — NOT FOR DIAGNOSTIC OR SCREENING USE
           </span>
         </div>
-        <span className="font-mono text-[11px] tabular-nums">
-          Endpoint metrics use Predicted Event Rate (/valid hr)
-        </span>
       </div>
     </div>
   );

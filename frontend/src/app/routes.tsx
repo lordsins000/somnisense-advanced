@@ -20,6 +20,9 @@ import {
 } from '@/pages/lazyPages';
 import { NotFoundPage } from '@/pages/NotFoundPage';
 import { OverviewPage } from '@/pages/OverviewPage';
+import { AccessRequiredPage } from '@/pages/AccessRequiredPage';
+import { PortalEntryPage } from '@/pages/PortalEntryPage';
+import { PortalLoginPage } from '@/pages/PortalLoginPage';
 import { PlannedModulePage } from '@/pages/PlannedModulePage';
 import { AppProviders, type AppProvidersProps } from './AppProviders';
 
@@ -71,7 +74,20 @@ export function createAppRoutes(
       children: [
         {
           index: true,
-          element: <OverviewPage />,
+          element: <PortalEntryPage />,
+        },
+        { path: 'admin/login', element: <PortalLoginPage portal="staff" /> },
+        { path: 'user/login', element: <PortalLoginPage portal="participant" /> },
+        { path: 'access-required', element: <AccessRequiredPage /> },
+        {
+          path: 'workspace',
+          element: (
+            <ProtectedRoute>
+              <RequireRole allowedRoles={RESEARCH_ALLOWED_ROLES}>
+                <OverviewPage />
+              </RequireRole>
+            </ProtectedRoute>
+          ),
         },
         {
           path: 'recordings',

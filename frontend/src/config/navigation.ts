@@ -33,24 +33,25 @@ export interface NavItem {
 
 export const NAV_GROUP_LABELS: Record<NavGroupId, string> = {
   workspace: 'Workspace',
-  ingest: 'Data & Simulation',
-  analysis: 'Pipeline & Analysis',
-  governance: 'Governance',
+  ingest: 'Recordings',
+  analysis: 'Analysis',
+  governance: 'Administration',
 };
 
 export const NAV_ITEMS: readonly NavItem[] = [
   {
     id: 'overview',
-    path: '/',
+    path: '/workspace',
     label: 'Overview',
     group: 'workspace',
     icon: LayoutDashboard,
     summary:
-      'Non-clinical research workstation orientation, canonical ADR-001 service topology, and module readiness.',
+      'Your role-aware research and care workspace.',
     availability: 'active',
     targetMilestone: 'M5',
     plannedApiPrefix: '/api/v1 (Workstation shell)',
-    requiresAuth: false,
+    requiresAuth: true,
+    allowedRoles: ['researcher_analyst', 'clinician_reviewer', 'ml_operator', 'system_admin'],
   },
   {
     id: 'patient-portal',
@@ -73,7 +74,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     group: 'ingest',
     icon: FileAudio,
     summary:
-      'Session intake, dual-stream upload (1 Hz SpO2 CSV and 4,000 Hz PCM16 WAV), and cohort provenance tracking.',
+      'Add and review authorized research recordings.',
     availability: 'active',
     targetMilestone: 'M1-D2',
     plannedApiPrefix: '/api/v1/sessions',
@@ -87,7 +88,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     group: 'ingest',
     icon: PlaySquare,
     summary:
-      'Deterministic retrospective signal playback, speed/seek controls, and PCM16 WAV / SpO2 CSV window inspection.',
+      'Explore retrospective signal playback.',
     availability: 'active',
     targetMilestone: 'M1-D3',
     plannedApiPrefix: '/api/v1/sessions/{sessionId}/simulator/playbacks',
@@ -101,7 +102,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     group: 'analysis',
     icon: ShieldCheck,
     summary:
-      'Retrospective causal quality audit, clipping/noise quantile breakdown, and R6/R7 modality gating inspection.',
+      'Review signal quality checks for available recordings.',
     availability: 'active',
     targetMilestone: 'M1-D4',
     plannedApiPrefix: '/api/v1/sessions/{sessionId}/quality',
@@ -115,7 +116,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     group: 'analysis',
     icon: Cpu,
     summary:
-      'Asynchronous model execution queue, operating regime selection, calibration lineage, and run status tracking.',
+      'Track analysis jobs and their current status.',
     availability: 'active',
     targetMilestone: 'M1-D4',
     plannedApiPrefix: '/api/v1/sessions/{sessionId}/runs',
@@ -129,7 +130,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     group: 'analysis',
     icon: Activity,
     summary:
-      'Synchronized SpO2, calibrated event probability, abstention interval, and quality-gate timeline inspection.',
+      'Explore synchronized analysis results.',
     availability: 'active',
     targetMilestone: 'M1-D5',
     plannedApiPrefix: '/api/v1/sessions/{sessionId}/runs/{runId}/timeline',
@@ -171,7 +172,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     group: 'governance',
     icon: Settings,
     summary:
-      'User account profile, active tenant workspace context, and session settings.',
+      'Account and workspace settings.',
     availability: 'active',
     targetMilestone: 'M4',
     plannedApiPrefix: '/api/v1/auth/me',
@@ -213,6 +214,8 @@ export function getRouteBreadcrumbMeta(pathname: string): {
   pageTitle: string;
   sectionLabel: string;
 } {
+  if (pathname === '/') return { pageTitle: 'Choose a portal', sectionLabel: 'Welcome' };
+  if (pathname === '/admin/login' || pathname === '/user/login') return { pageTitle: 'Sign in', sectionLabel: 'Portal access' };
   const navItem = findNavItemByPath(pathname);
   if (navItem) {
     return {

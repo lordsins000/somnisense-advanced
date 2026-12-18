@@ -12,6 +12,7 @@ export interface SidebarNavProps {
 
 export function SidebarNav({ onNavigate, showBrandHeader = true }: SidebarNavProps) {
   const auth = useOptionalAuth();
+  const isParticipant = auth?.status === 'authenticated' && auth.hasRole('patient') && !auth.hasAnyRole(['researcher_analyst', 'clinician_reviewer', 'ml_operator', 'system_admin']);
 
   return (
     <div className="flex h-full flex-col bg-panel text-ink">
@@ -28,7 +29,7 @@ export function SidebarNav({ onNavigate, showBrandHeader = true }: SidebarNavPro
               <p className="truncate text-sm font-semibold tracking-tight text-ink">
                 SOMNISENSE ADVANCED
               </p>
-              <p className="truncate text-xs text-ink-muted">Research Workstation</p>
+              <p className="truncate text-xs text-ink-muted">{isParticipant ? 'Participant portal' : 'Research workspace'}</p>
             </div>
           </div>
           <Separator />
@@ -42,28 +43,14 @@ export function SidebarNav({ onNavigate, showBrandHeader = true }: SidebarNavPro
               if (item.group !== groupId) {
                 return false;
               }
-              if (auth === null || auth.status !== 'authenticated') {
-                return true;
-              }
+              if (auth === null || auth.status !== 'authenticated') return item.id !== 'patient-portal';
+              const staffRoles = ['researcher_analyst', 'clinician_reviewer', 'ml_operator', 'system_admin'] as const;
+              const isPatientOnlyUser = auth.hasRole('patient') && !auth.hasAnyRole(staffRoles);
+              if (isPatientOnlyUser) return item.id === 'patient-portal';
+              if (item.id === 'patient-portal') return false;
               const isRestricted =
                 item.allowedRoles !== undefined && !auth.hasAnyRole(item.allowedRoles);
-              if (
-                (item.id === 'admin' ||
-                  item.id === 'patient-portal' ||
-                  item.id === 'patients') &&
-                isRestricted
-              ) {
-                return false;
-              }
-              const isPatientOnlyUser =
-                auth.hasRole('patient') &&
-                !auth.hasAnyRole([
-                  'researcher_analyst',
-                  'clinician_reviewer',
-                  'ml_operator',
-                  'system_admin',
-                ]);
-              return !(isPatientOnlyUser && isRestricted);
+              return !isRestricted;
             });
             if (visibleItems.length === 0) {
               return null;
@@ -77,11 +64,7 @@ export function SidebarNav({ onNavigate, showBrandHeader = true }: SidebarNavPro
                   {visibleItems.map((item) => {
                     const Icon = item.icon;
                     const isPlanned = item.availability === 'planned';
-                    const isRoleRestricted =
-                      auth !== null &&
-                      auth.status === 'authenticated' &&
-                      item.allowedRoles !== undefined &&
-                      !auth.hasAnyRole(item.allowedRoles);
+                    const isRoleRestricted = false;
                     return (
                       <li key={item.id}>
                         <NavLink
@@ -141,8 +124,8 @@ export function SidebarNav({ onNavigate, showBrandHeader = true }: SidebarNavPro
 
       <Separator />
       <div className="bg-subtle px-4 py-3 text-xs text-ink-muted">
-        <p className="font-medium text-ink-secondary">Gateway Boundary</p>
-        <p className="mt-0.5 font-mono text-[11px] tabular-nums">SPA → /api/v1 (Spring Boot)</p>
+        <p className="font-medium text-ink-secondary">Research workspace</p>
+        <p className="mt-0.5 text-[11px]">Tools shown match your assigned role.</p>
       </div>
     </div>
   );

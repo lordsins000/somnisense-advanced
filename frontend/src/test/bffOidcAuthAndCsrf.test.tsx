@@ -383,7 +383,7 @@ describe('BFF OIDC AuthAdapter and SPA CSRF protection', () => {
     });
 
     const routes2 = createAppRoutes({ authAdapterOverride: createBffOidcAuthAdapter(client, navigateSpy) });
-    const router2 = createMemoryRouter(routes2, { initialEntries: ['/'] });
+    const router2 = createMemoryRouter(routes2, { initialEntries: ['/workspace'] });
     render(<RouterProvider router={router2} />);
     await waitFor(() => {
       expect(screen.getByText('Tenant Viewer')).toBeInTheDocument();

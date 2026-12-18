@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { appRoutes } from '@/app/routes';
 import { NAV_ITEMS } from '@/config/navigation';
+import { homeForRoles } from '@/pages/portalUtils';
 
 function renderAtRoute(initialPath: string) {
   const router = createMemoryRouter(appRoutes, {
@@ -16,12 +17,22 @@ function renderAtRoute(initialPath: string) {
 }
 
 describe('Application shell and routing', () => {
-  it('renders AppShell landmarks, non-clinical disclaimer, and Overview page without network calls or console errors', () => {
+  it('routes authenticated identities from backend roles, regardless of selected portal', () => {
+    expect(homeForRoles(['patient'])).toBe('/patient-portal');
+    expect(homeForRoles(['researcher_analyst'])).toBe('/workspace');
+    expect(homeForRoles(['clinician_reviewer'])).toBe('/workspace');
+    expect(homeForRoles(['ml_operator'])).toBe('/workspace');
+    expect(homeForRoles(['system_admin'])).toBe('/workspace');
+    expect(homeForRoles(['patient', 'researcher_analyst'])).toBe('/workspace');
+    expect(homeForRoles([])).toBe('/access-required');
+  });
+
+  it('renders the protected staff workspace shell without network calls or console errors', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     try {
-      renderAtRoute('/');
+      renderAtRoute('/workspace');
 
       expect(
         screen.getByRole('region', { name: 'Research prototype disclaimer' }),
@@ -40,9 +51,7 @@ describe('Application shell and routing', () => {
       ).toBeInTheDocument();
       expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toBeInTheDocument();
 
-      expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument();
-      expect(screen.getByText('Canonical Service Topology')).toBeInTheDocument();
-      expect(screen.getByText('Backend Unconnected')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
@@ -53,7 +62,7 @@ describe('Application shell and routing', () => {
 
   it('tracks active navigation item with aria-current="page" and navigates between Overview, protected routes, and planned routes', async () => {
     const user = userEvent.setup();
-    renderAtRoute('/');
+    renderAtRoute('/workspace');
 
     const nav = screen.getByRole('navigation', { name: 'Primary workspace navigation' });
     const overviewLink = within(nav).getByRole('link', { name: 'Overview' });
@@ -97,7 +106,7 @@ describe('Application shell and routing', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('link', { name: 'Return to Overview' }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Welcome. Choose your portal.' })).toBeInTheDocument();
   });
 
   it('marks all M2-D navigation modules as active routes', () => {
@@ -116,6 +125,6 @@ describe('Application shell and routing', () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('link', { name: 'Return to Overview' }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Welcome. Choose your portal.' })).toBeInTheDocument();
   });
 });

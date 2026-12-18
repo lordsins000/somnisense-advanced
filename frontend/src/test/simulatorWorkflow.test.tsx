@@ -664,7 +664,7 @@ describe('M1-D3 Simulator UI & Playback Controls (Mocked HTTP / jsdom)', () => {
       // Navigate to Overview -> unmount releases active slot cleanly via DELETE
       await user.click(screen.getByRole('link', { name: 'Overview' }));
       await waitFor(() => {
-        expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { level: 1, name: /here’s your workspace/i })).toBeInTheDocument();
         expect(deleteCount).toBe(1);
       });
 

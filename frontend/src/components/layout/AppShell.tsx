@@ -11,12 +11,18 @@ const DESKTOP_MEDIA_QUERY = '(min-width: 1024px)';
 
 export function AppShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const location = useLocation();
   const { pageTitle, sectionLabel } = getRouteBreadcrumbMeta(location.pathname);
+  const isPortalEntry = location.pathname === '/' || location.pathname === '/admin/login' || location.pathname === '/user/login' || location.pathname === '/access-required';
 
   useEffect(() => {
     document.title = `${pageTitle} — SOMNISENSE ADVANCED`;
   }, [pageTitle]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') {
@@ -37,6 +43,10 @@ export function AppShell() {
       mediaQuery.removeEventListener('change', handleViewportChange);
     };
   }, []);
+
+  if (isPortalEntry) {
+    return <TooltipProvider delayDuration={300}><div className="min-h-screen bg-canvas text-ink"><a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-ink-inverse">Skip to main content</a><div id="main-content" tabIndex={-1} className="focus:outline-none"><ErrorBoundary resetKey={location.pathname}><Outlet /></ErrorBoundary></div></div></TooltipProvider>;
+  }
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -67,6 +77,8 @@ export function AppShell() {
               pageTitle={pageTitle}
               sectionLabel={sectionLabel}
               onOpenMobileNav={() => setMobileNavOpen(true)}
+              theme={theme}
+              onToggleTheme={() => setTheme((value) => value === 'light' ? 'dark' : 'light')}
             />
 
             <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">

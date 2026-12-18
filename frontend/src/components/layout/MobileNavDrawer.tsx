@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { Microscope, X } from 'lucide-react';
 import { IconButton, Separator } from '@/components/ui';
+import { useOptionalAuth } from '@/lib/auth';
 import { SidebarNav } from './SidebarNav';
 
 export interface MobileNavDrawerProps {
@@ -9,6 +10,8 @@ export interface MobileNavDrawerProps {
 }
 
 export function MobileNavDrawer({ open, onOpenChange }: MobileNavDrawerProps) {
+  const auth = useOptionalAuth();
+  const isParticipant = auth?.status === 'authenticated' && auth.hasRole('patient') && !auth.hasAnyRole(['researcher_analyst', 'clinician_reviewer', 'ml_operator', 'system_admin']);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
@@ -27,7 +30,7 @@ export function MobileNavDrawer({ open, onOpenChange }: MobileNavDrawerProps) {
                   SOMNISENSE ADVANCED
                 </Dialog.Title>
                 <Dialog.Description className="truncate text-xs text-ink-muted">
-                  Workspace Navigation
+                  {isParticipant ? 'Participant navigation' : 'Workspace navigation'}
                 </Dialog.Description>
               </div>
             </div>

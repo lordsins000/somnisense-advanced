@@ -25,7 +25,7 @@ describe('Responsive navigation and accessibility behavior', () => {
 
     try {
       const user = userEvent.setup();
-      const router = createMemoryRouter(appRoutes, { initialEntries: ['/'] });
+      const router = createMemoryRouter(appRoutes, { initialEntries: ['/workspace'] });
       render(<RouterProvider router={router} />);
 
       const openBtn = screen.getByRole('button', { name: 'Open navigation' });
@@ -33,7 +33,7 @@ describe('Responsive navigation and accessibility behavior', () => {
 
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('SOMNISENSE ADVANCED')).toBeInTheDocument();
-      expect(within(dialog).getByText('Workspace Navigation')).toBeInTheDocument();
+      expect(within(dialog).getByText('Workspace navigation')).toBeInTheDocument();
 
       await user.keyboard('{Escape}');
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -68,9 +68,9 @@ describe('Responsive navigation and accessibility behavior', () => {
 
     const h1 = screen.getAllByRole('heading', { level: 1 });
     expect(h1).toHaveLength(1);
-    expect(h1[0]).toHaveTextContent('Overview');
+    expect(h1[0]).toHaveTextContent('Welcome. Choose your portal.');
 
     const h2 = screen.getAllByRole('heading', { level: 2 });
-    expect(h2.length).toBeGreaterThanOrEqual(3);
+    expect(h2.length).toBeGreaterThanOrEqual(2);
   });
 });

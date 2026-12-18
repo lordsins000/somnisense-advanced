@@ -293,7 +293,7 @@ async function expectZeroAxeViolations(target: Element): Promise<void> {
   }
 }
 
-async function signInAsResearcher(user: ReturnType<typeof userEvent.setup>, path = '/') {
+async function signInAsResearcher(user: ReturnType<typeof userEvent.setup>, path = '/admin/login') {
   const queryClient = createAppQueryClient();
   const routes = createAppRoutes({
     queryClient,
@@ -302,7 +302,7 @@ async function signInAsResearcher(user: ReturnType<typeof userEvent.setup>, path
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   const renderResult = render(<RouterProvider router={router} />);
 
-  await user.click(screen.getByRole('button', { name: 'Sign In' }));
+  await user.click(screen.getByRole('button', { name: /Sign In|Continue to sign in/ }));
   const dialog = await screen.findByRole('dialog');
   const subjectInput = within(dialog).getByLabelText(/Actor Subject/);
   await user.clear(subjectInput);
@@ -325,11 +325,12 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
     });
     const { container, unmount } = render(<RouterProvider router={router} />);
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Welcome. Choose your portal.' })).toBeInTheDocument();
     await expectZeroAxeViolations(container);
 
-    // Open Sign-In dialog and verify aria-invalid + aria-describedby validation linkage
-    await user.click(screen.getByRole('button', { name: 'Sign In' }));
+    // Open the staff portal and verify aria-invalid + aria-describedby validation linkage.
+    await user.click(screen.getByRole('link', { name: 'Continue to staff sign in' }));
+    await user.click(screen.getByRole('button', { name: 'Continue to sign in' }));
     const dialog = await screen.findByRole('dialog');
     const subjectInput = within(dialog).getByLabelText(/Actor Subject/);
     await user.clear(subjectInput);
@@ -345,8 +346,8 @@ describe('M1-E automated axe-core WCAG 2.2 AA & form accessibility checks', () =
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     // Protected Research route prompt (Authentication Required)
-    await user.click(within(screen.getByRole('navigation', { name: 'Primary workspace navigation' })).getByRole('link', { name: /Research/ }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument();
+    await router.navigate('/research');
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Authentication Required' })).toBeInTheDocument());
     await expectZeroAxeViolations(container);
 
     // NotFoundPage (unmount prior shell instance to avoid duplicate #main-content landmarks)

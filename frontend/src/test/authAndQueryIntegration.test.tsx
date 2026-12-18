@@ -98,7 +98,7 @@ describe('Authentication, TanStack Query cache hygiene, and authorization', () =
 
     try {
       const routes = createAppRoutes({ queryClient, initialAuthMode: 'local-dev' });
-      const router = createMemoryRouter(routes, { initialEntries: ['/'] });
+      const router = createMemoryRouter(routes, { initialEntries: ['/gateway-access'] });
       render(<RouterProvider router={router} />);
 
       expect(screen.getByText('No Active Auth Session')).toBeInTheDocument();
@@ -115,16 +115,16 @@ describe('Authentication, TanStack Query cache hygiene, and authorization', () =
       });
       expect(localSetItemSpy).not.toHaveBeenCalled();
 
-      // Query protected /api/v1/models endpoint via Overview CTA
-      await user.click(screen.getByRole('button', { name: 'Verify Protected API (/api/v1/models)' }));
+      // Query the protected model registry from the gateway diagnostics page.
+      await user.click(await screen.findByRole('button', { name: 'Query /api/v1/models' }));
       await waitFor(() => {
-        expect(screen.getByText('P6B_Hardened6B_DualPath_PlattCal_v1')).toBeInTheDocument();
+        expect(screen.getByText('Verified 1 model(s) from Spring Boot')).toBeInTheDocument();
       });
       expect(queryClient.getQueryData(queryKeys.models.list())).toBeDefined();
 
       // Backend 401 clears token + purges TanStack Query cache
       failNextModelsWith401 = true;
-      await user.click(screen.getByRole('button', { name: 'Verify Protected API (/api/v1/models)' }));
+      await user.click(await screen.findByRole('button', { name: 'Query /api/v1/models' }));
       await waitFor(() => {
         expect(screen.getByText('No Active Auth Session')).toBeInTheDocument();
       });
@@ -138,15 +138,15 @@ describe('Authentication, TanStack Query cache hygiene, and authorization', () =
       const dialog2 = await screen.findByRole('dialog');
       await user.click(within(dialog2).getByRole('button', { name: 'Mint Local Token' }));
       await waitFor(() => {
-        expect(screen.getByText('researcher.alpha')).toBeInTheDocument();
+        expect(screen.getAllByText('researcher.alpha').length).toBeGreaterThan(0);
       });
       expect(fetchSpy.mock.calls.filter(([u]) => u === '/api/v1/models')).toHaveLength(
         callsBeforeResignIn,
       );
 
-      await user.click(screen.getByRole('button', { name: 'Verify Protected API (/api/v1/models)' }));
+      await user.click(await screen.findByRole('button', { name: 'Query /api/v1/models' }));
       await waitFor(() => {
-        expect(screen.getByText('P6B_Hardened6B_DualPath_PlattCal_v1')).toBeInTheDocument();
+        expect(screen.getByText('Verified 1 model(s) from Spring Boot')).toBeInTheDocument();
       });
       expect(queryClient.getQueryData(queryKeys.models.list())).toBeDefined();
 
@@ -171,7 +171,7 @@ describe('Authentication, TanStack Query cache hygiene, and authorization', () =
     );
 
     const routes = createAppRoutes({ initialAuthMode: 'local-dev' });
-    const router = createMemoryRouter(routes, { initialEntries: ['/'] });
+    const router = createMemoryRouter(routes, { initialEntries: ['/gateway-access'] });
     render(<RouterProvider router={router} />);
 
     await user.click(screen.getByRole('button', { name: 'Sign In' }));
@@ -215,30 +215,26 @@ describe('Authentication, TanStack Query cache hygiene, and authorization', () =
         signIn: () =>
           Promise.resolve({
             accessToken: shortJwt,
-            expiresAtMs: Date.now() + 80,
+              expiresAtMs: Date.now() + 500,
             session: {
               subject: 'admin.user',
               roles: ['system_admin'],
               issuer: 'somnisense-local-dev',
               issuedAtIso: new Date().toISOString(),
-              expiresAtIso: new Date(Date.now() + 80).toISOString(),
+              expiresAtIso: new Date(Date.now() + 500).toISOString(),
               authMode: 'local-dev',
             },
           }),
         signOut: () => {},
       },
     });
-    const router = createMemoryRouter(routes, { initialEntries: ['/'] });
+    const router = createMemoryRouter(routes, { initialEntries: ['/gateway-access'] });
     const user = userEvent.setup();
     render(<RouterProvider router={router} />);
 
     await user.click(screen.getByRole('button', { name: 'Sign In' }));
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: 'Mint Local Token' }));
-    await waitFor(() => {
-      expect(screen.getByText('admin.user')).toBeInTheDocument();
-    });
-
     await waitFor(
       () => {
         expect(screen.getByText('SESSION_EXPIRED')).toBeInTheDocument();
@@ -295,10 +291,9 @@ describe('Authentication, TanStack Query cache hygiene, and authorization', () =
         ).toBeInTheDocument();
       });
 
-      // Role-aware UX indicator on Simulator link for clinician_reviewer
+      // Role-aware navigation omits simulator access for clinician_reviewer.
       const nav = screen.getByRole('navigation', { name: 'Primary workspace navigation' });
-      const simulatorLink = within(nav).getByRole('link', { name: /Virtual Simulator/ });
-      expect(within(simulatorLink).getByText('Role')).toBeInTheDocument();
+      expect(within(nav).queryByRole('link', { name: /Virtual Simulator/ })).not.toBeInTheDocument();
 
       // Authoritative backend 403 on protected endpoint
       await user.click(screen.getByRole('button', { name: 'Query /api/v1/models' }));

@@ -16,15 +16,15 @@ import {
 export interface LocalDevAuthDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  defaultRole?: SomnisenseRole;
+  defaultSubject?: string;
 }
 
-export function LocalDevAuthDialog({ open, onOpenChange }: LocalDevAuthDialogProps) {
+export function LocalDevAuthDialog({ open, onOpenChange, defaultRole = 'researcher_analyst', defaultSubject = 'researcher.local' }: LocalDevAuthDialogProps) {
   const { authMode, authModeLabel, status, error, signInWithLocalDev, signInWithOidc, clearError } =
     useAuth();
-  const [subject, setSubject] = useState('researcher.local');
-  const [selectedRoles, setSelectedRoles] = useState<readonly SomnisenseRole[]>([
-    'researcher_analyst',
-  ]);
+  const [subject, setSubject] = useState(defaultSubject);
+  const [selectedRoles, setSelectedRoles] = useState<readonly SomnisenseRole[]>([defaultRole]);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const isLocalDev = authMode === 'local-dev';
