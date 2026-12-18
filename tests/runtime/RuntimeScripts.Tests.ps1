@@ -14,14 +14,21 @@ Describe "R7 Runtime Controls Contract and Safety Tests" {
         Test-ProtectedPort -Port 8081 | Should Be $false
     }
 
-    It "rejects F: drive overrides cleanly" {
-        $threw = $false
+    It "rejects F: drive overrides cleanly for both runtime and bundles roots" {
+        $threwRt = $false
+        $threwBun = $false
         try {
             Get-DefaultRuntimeRoot -Override "F:\bad_runtime" | Out-Null
         } catch {
-            $threw = $_.Exception.Data["RuntimeCategory"] -eq "INVALID_PATH"
+            $threwRt = $_.Exception.Data["RuntimeCategory"] -eq "INVALID_PATH"
         }
-        $threw | Should Be $true
+        try {
+            Get-DefaultBundlesRoot -Override "F:\bad_bundles" | Out-Null
+        } catch {
+            $threwBun = $_.Exception.Data["RuntimeCategory"] -eq "INVALID_PATH"
+        }
+        $threwRt | Should Be $true
+        $threwBun | Should Be $true
     }
 
     It "rejects port conflict against protected port with PORT_CONFLICT category" {

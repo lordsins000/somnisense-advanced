@@ -35,6 +35,9 @@ function Get-DefaultRuntimeRoot {
 function Get-DefaultBundlesRoot {
     param([string]$Override)
     if ($Override -and -not [string]::IsNullOrWhiteSpace($Override)) {
+        if ($Override -match '^[Ff]:[\\/]') {
+            throw (New-RuntimeFailure -Category "INVALID_PATH" -Message "Bundles root must never target F: drive.")
+        }
         return $Override
     }
     return "I:\SOMNISENSE_ADVANCED_DATA\runtime_bundles"
@@ -132,8 +135,8 @@ function Test-ResourcePreflight {
     )
     $warnings = New-Object System.Collections.Generic.List[string]
 
-    $cRoot = [System.IO.Path]::GetPathRoot($RepoRoot).TrimEnd('\', ':')
-    $rtRootDrive = [System.IO.Path]::GetPathRoot($RuntimeRoot).TrimEnd('\', ':')
+    $cRoot = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($RepoRoot)).TrimEnd('\', ':')
+    $rtRootDrive = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($RuntimeRoot)).TrimEnd('\', ':')
     foreach ($drv in @($cRoot, $rtRootDrive) | Select-Object -Unique) {
         $vol = Get-Volume -DriveLetter $drv -ErrorAction SilentlyContinue
         if (-not $vol) {

@@ -206,6 +206,7 @@ $secretsPayload = @{
 
 $repoCommit = (& git -C $repoRoot rev-parse HEAD 2>$null).Trim()
 $trackedProcesses = New-Object System.Collections.Generic.List[object]
+$startedHandles = New-Object System.Collections.Generic.List[object]
 $containerName = "somnisense-r7-pg19-$runId"
 $containerId = $null
 $pgPort = 0
@@ -245,9 +246,6 @@ try {
 
     # 9. Start disposable PG19 mounting the actual repository LF shell init script
     Write-Output "Starting disposable PostgreSQL 19 container ($containerName)..."
-    $env:PGADMIN_TMP = $pgAdminPwd
-    $env:PGMIG_TMP = $pgMigPwd
-    $env:PGAPP_TMP = $pgAppPwd
     $cidOut = & docker run -d `
         --name $containerName `
         --memory 256m `
@@ -264,7 +262,6 @@ try {
         -e "SOMNISENSE_APP_PASSWORD=$pgAppPwd" `
         -v "${initHostPath}:/docker-entrypoint-initdb.d:ro" `
         postgres:19.0-alpine3.23
-    Remove-Item Env:PGADMIN_TMP, Env:PGMIG_TMP, Env:PGAPP_TMP -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($cidOut)) {
         throw (New-RuntimeFailure -Category "DATABASE_STARTUP_ERROR" -Message "Failed to launch disposable PostgreSQL 19 container.")
     }
@@ -362,6 +359,7 @@ public class MigrateDisposable {
         -WorkingDirectory (Join-Path $repoRoot "inference_service") `
         -RedirectStandardOutput $infOut -RedirectStandardError $infErr `
         -WindowStyle Hidden -PassThru
+    $startedHandles.Add([pscustomobject]@{ Role = "inference"; Proc = $infProc; Fragment = "somnisense_inference.main:app"; Out = $infOut; Err = $infErr })
     Clear-SensitiveRuntimeEnv
     $infHealth = Wait-HttpEndpoint -Url "http://127.0.0.1:8090/internal/v1/health" -Headers @{ "X-Internal-Service-Token" = $tokInf } -TimeoutSeconds 90 -ServiceLabel "Inference FastAPI" -ProcessObject $infProc
     if ($infHealth.status -ne "UP" -or (-not $infHealth.runtime_bundle.manifest_verified)) {
@@ -383,6 +381,7 @@ public class MigrateDisposable {
         -WorkingDirectory (Join-Path $repoRoot "simulator_service") `
         -RedirectStandardOutput $simOut -RedirectStandardError $simErr `
         -WindowStyle Hidden -PassThru
+    $startedHandles.Add([pscustomobject]@{ Role = "simulator"; Proc = $simProc; Fragment = "somnisense_sim_service.main"; Out = $simOut; Err = $simErr })
     Clear-SensitiveRuntimeEnv
     $simHealth = Wait-HttpEndpoint -Url "http://127.0.0.1:8091/internal/v1/health" -Headers @{ "X-Internal-Service-Token" = $tokSim } -TimeoutSeconds 45 -ServiceLabel "Simulator FastAPI" -ProcessObject $simProc
     if ($simHealth.status -ne "UP") {
@@ -415,6 +414,7 @@ public class MigrateDisposable {
         -WorkingDirectory (Join-Path $repoRoot "backend") `
         -RedirectStandardOutput $beOut -RedirectStandardError $beErr `
         -WindowStyle Hidden -PassThru
+    $startedHandles.Add([pscustomobject]@{ Role = "backend"; Proc = $beProc; Fragment = "SomnisenseAdvancedApplication"; Out = $beOut; Err = $beErr })
     Clear-SensitiveRuntimeEnv
     $beHealth = Wait-HttpEndpoint -Url "http://127.0.0.1:8081/actuator/health" -TimeoutSeconds 90 -ServiceLabel "Spring Boot Backend" -ProcessObject $beProc
     $beReady = Wait-HttpEndpoint -Url "http://127.0.0.1:8081/actuator/health/readiness" -TimeoutSeconds 30 -ServiceLabel "Spring Boot Readiness" -ProcessObject $beProc
@@ -434,6 +434,7 @@ public class MigrateDisposable {
         -WorkingDirectory (Join-Path $repoRoot "frontend") `
         -RedirectStandardOutput $feOut -RedirectStandardError $feErr `
         -WindowStyle Hidden -PassThru
+    $startedHandles.Add([pscustomobject]@{ Role = "frontend"; Proc = $feProc; Fragment = "vite.js"; Out = $feOut; Err = $feErr })
     $feProxy = Wait-HttpEndpoint -Url "http://127.0.0.1:5173/actuator/health" -TimeoutSeconds 45 -ServiceLabel "React Vite Frontend Proxy" -ProcessObject $feProc
     if ($feProxy.status -ne "UP") {
         throw (New-RuntimeFailure -Category "SERVICE_HEALTH_ERROR" -Message "Frontend proxy health status is $($feProxy.status).")
@@ -456,6 +457,12 @@ public class MigrateDisposable {
 } catch {
     Clear-SensitiveRuntimeEnv
     Write-Warning ("Startup failed: {0}" -f $_.Exception.Message)
+    foreach ($sh in $startedHandles) {
+        $knownPids = @($trackedProcesses | ForEach-Object { $_.pid })
+        if ($sh.Proc.Id -notin $knownPids) {
+            Add-TrackedProcess -List $trackedProcesses -Role $sh.Role -ProcessObj $sh.Proc -CommandLineFragment $sh.Fragment -StdoutLog $sh.Out -StderrLog $sh.Err
+        }
+    }
     if ($containerId -or $trackedProcesses.Count -gt 0) {
         Save-CurrentRuntimeState
         Write-Warning "Cleaning up partially started R7 resources while preserving logs..."
