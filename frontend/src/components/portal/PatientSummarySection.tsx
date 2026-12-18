@@ -11,7 +11,6 @@ import { useAuth } from '@/lib/auth';
 import { formatUtcTimestamp } from '@/lib/patients/validation';
 import { AccountLifecycleErrorState } from '@/components/patients';
 import {
-  Badge,
   Button,
   Card,
   CardContent,
@@ -63,48 +62,46 @@ function jobBadgeStatus(jobStatus: PatientRunSummaryResponse['jobStatus']): 'act
   return 'planned';
 }
 
+function jobLabel(jobStatus: PatientRunSummaryResponse['jobStatus']): string {
+  if (jobStatus === 'COMPLETED') return 'Complete';
+  if (jobStatus === 'ABSTAINED_FULL') return 'No result available';
+  if (jobStatus === 'FAILED') return 'Unable to complete';
+  return 'In progress';
+}
+
 function SanitizedRunCard({ run }: { run: PatientRunSummaryResponse }) {
   return (
     <div className="rounded-md border border-border bg-subtle p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <StatusBadge status={jobBadgeStatus(run.jobStatus)} label={run.jobStatus} />
-          <Badge variant="neutral" mono>
-            {run.operatingRegime}
-          </Badge>
-          <Badge variant="info" mono>
-            {run.calibrationStatus}
-          </Badge>
+          <StatusBadge status={jobBadgeStatus(run.jobStatus)} label={jobLabel(run.jobStatus)} />
         </div>
-        <span className="font-mono text-[11px] text-ink-muted tabular-nums">
-          Run {run.runId.slice(0, 8)}...
-        </span>
       </div>
 
       <dl className="mt-3 grid gap-3 sm:grid-cols-4">
         <div>
-          <dt className="text-ink-muted">Predicted Event Rate (/valid hr)</dt>
-          <dd className="font-mono font-semibold text-ink tabular-nums">
+          <dt className="text-ink-muted">Research event rate (per valid hour)</dt>
+          <dd className="font-semibold text-ink tabular-nums">
             {formatEventRate(run.eventRatePerValidHour)}
           </dd>
         </div>
         <div>
-          <dt className="text-ink-muted">Abstention Coverage (%)</dt>
-          <dd className="font-mono font-semibold text-ink tabular-nums">
+          <dt className="text-ink-muted">Data not included (%)</dt>
+          <dd className="font-semibold text-ink tabular-nums">
             {formatPercentage(run.abstainPct)}
           </dd>
         </div>
         <div>
-          <dt className="text-ink-muted">Synchronization Contract</dt>
-          <dd className="font-mono text-ink">{run.syncContractUsed}</dd>
+          <dt className="text-ink-muted">Status</dt>
+          <dd className="text-ink">{jobLabel(run.jobStatus)}</dd>
         </div>
         <div>
-          <dt className="text-ink-muted">Completed At</dt>
+          <dt className="text-ink-muted">Summary date</dt>
           <dd className="text-ink">{formatUtcTimestamp(run.completedAt ?? run.createdAt)}</dd>
         </div>
       </dl>
 
-      <p className="mt-2.5 text-[11px] text-ink-muted">{run.nonClinicalNotice}</p>
+      <p className="mt-2.5 text-[11px] text-ink-muted">Research information only. This summary is not a medical assessment.</p>
     </div>
   );
 }
@@ -141,7 +138,7 @@ export function PatientSummarySection({
     return (
       <Card>
         <CardHeader>
-          <CardTitle>Personal Session Summaries</CardTitle>
+          <CardTitle>Your recording summaries</CardTitle>
         </CardHeader>
         <CardContent>
           <LoadingState label="Verifying consent before loading summaries" />
@@ -155,7 +152,7 @@ export function PatientSummarySection({
       return (
         <Card>
           <CardHeader>
-            <CardTitle>Personal Session Summaries</CardTitle>
+            <CardTitle>Your recording summaries</CardTitle>
           </CardHeader>
           <CardContent>
             <EmptyState
@@ -171,7 +168,7 @@ export function PatientSummarySection({
       return (
         <Card>
           <CardHeader>
-            <CardTitle>Personal Session Summaries</CardTitle>
+            <CardTitle>Your recording summaries</CardTitle>
           </CardHeader>
           <CardContent>
             <EmptyState
@@ -186,7 +183,7 @@ export function PatientSummarySection({
     return (
       <Card>
         <CardHeader>
-          <CardTitle>Personal Session Summaries</CardTitle>
+          <CardTitle>Your recording summaries</CardTitle>
         </CardHeader>
         <CardContent>
           <AccountLifecycleErrorState error={error} onRetry={onRetry} onSignOut={signOut} />
@@ -199,7 +196,7 @@ export function PatientSummarySection({
     return (
       <Card>
         <CardHeader>
-          <CardTitle>Personal Session Summaries</CardTitle>
+          <CardTitle>Your recording summaries</CardTitle>
         </CardHeader>
         <CardContent>
           <EmptyState
@@ -216,7 +213,7 @@ export function PatientSummarySection({
     return (
       <Card>
         <CardHeader>
-          <CardTitle>Personal Session Summaries</CardTitle>
+          <CardTitle>Your recording summaries</CardTitle>
         </CardHeader>
         <CardContent>
           <EmptyState
@@ -241,7 +238,7 @@ export function PatientSummarySection({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Activity className="size-4 text-ink" aria-hidden="true" />
-            <CardTitle>Personal Session Summaries</CardTitle>
+            <CardTitle>Your recording summaries</CardTitle>
           </div>
           <Button
             type="button"
@@ -255,9 +252,7 @@ export function PatientSummarySection({
           </Button>
         </div>
         <CardDescription>
-          Strictly sanitized participant overview from <code>/api/v1/patient/summary</code>. Raw
-          waveforms, diagnostic classifications, clinical severity scores, internal QC metrics, and
-          storage paths are excluded.
+          Summaries shared by your study team. These research results are not a diagnosis or medical assessment.
         </CardDescription>
       </CardHeader>
 
@@ -268,19 +263,19 @@ export function PatientSummarySection({
           <>
             <div className="grid gap-3 rounded-md border border-border bg-subtle p-3.5 text-xs sm:grid-cols-4">
               <div>
-                <div className="text-ink-muted">Participant Pseudonym</div>
-                <div className="font-mono font-semibold text-ink">{summary.patientPseudonym}</div>
+                <div className="text-ink-muted">Recording summaries</div>
+                <div className="text-ink">Shared by your study team</div>
               </div>
               <div>
-                <div className="text-ink-muted">Consent Policy</div>
-                <div className="font-mono text-ink">{summary.consentPolicyVersion}</div>
+                <div className="text-ink-muted">Sharing consent</div>
+                <div className="text-ink">Active</div>
               </div>
               <div>
-                <div className="text-ink-muted">Consent Granted</div>
+                <div className="text-ink-muted">Last shared</div>
                 <div className="text-ink">{formatUtcTimestamp(summary.consentGrantedAt)}</div>
               </div>
               <div>
-                <div className="text-ink-muted">Sessions Available</div>
+                <div className="text-ink-muted">Available recordings</div>
                 <div className="font-mono font-semibold text-ink tabular-nums">
                   {summary.sessionCount}
                 </div>
@@ -309,20 +304,15 @@ export function PatientSummarySection({
                     <article
                       key={session.sessionId}
                       className="space-y-3 rounded-lg border border-border bg-panel p-4"
-                      aria-label={`Session summary ${session.sessionId}`}
+                      aria-label="Recording summary"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-sm font-semibold text-ink">
-                            Session {session.sessionId.slice(0, 8)}...
-                          </span>
+                          <span className="text-sm font-semibold text-ink">Recording summary</span>
                           <StatusBadge
                             status={session.lifecycleStatus === 'READY' ? 'active' : 'planned'}
-                            label={session.lifecycleStatus}
+                            label={session.lifecycleStatus === 'READY' ? 'Available' : 'Preparing'}
                           />
-                          <Badge variant="neutral" mono>
-                            {session.syncContract}
-                          </Badge>
                         </div>
                         <Button
                           type="button"
@@ -333,7 +323,7 @@ export function PatientSummarySection({
                           }
                           leftIcon={<Eye className="size-3.5" />}
                         >
-                          {isInspected ? 'Hide Session Detail' : 'Inspect Session Summary'}
+                            {isInspected ? 'Hide details' : 'View summary'}
                         </Button>
                       </div>
 
@@ -345,23 +335,23 @@ export function PatientSummarySection({
                           </dd>
                         </div>
                         <div>
-                          <dt className="text-ink-muted">Ingested At</dt>
+                          <dt className="text-ink-muted">Added</dt>
                           <dd className="text-ink">{formatUtcTimestamp(session.ingestedAt)}</dd>
                         </div>
                         <div>
-                          <dt className="text-ink-muted">Finalized At</dt>
+                          <dt className="text-ink-muted">Made available</dt>
                           <dd className="text-ink">{formatUtcTimestamp(session.finalizedAt)}</dd>
                         </div>
                       </dl>
 
                       {session.runs.length === 0 ? (
                         <p className="rounded-md border border-border bg-subtle px-3 py-2 text-xs text-ink-muted">
-                          No inference run summaries recorded for this session yet.
+                            No analysis summary is available for this recording yet.
                         </p>
                       ) : (
                         <div className="space-y-2">
                           <h3 className="text-xs font-semibold tracking-wide text-ink-muted uppercase">
-                            Sanitized Run Summaries ({session.runs.length})
+                            Research summaries ({session.runs.length})
                           </h3>
                           <div className="space-y-2">
                             {session.runs.map((run) => (
@@ -384,7 +374,7 @@ export function PatientSummarySection({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-ink">
-                    Verified Session Detail Projection (<code>{activeDetailSessionId}</code>)
+                    Additional recording summary details
                   </h3>
                   <Button
                     type="button"
@@ -413,7 +403,7 @@ export function PatientSummarySection({
                     <div className="grid gap-3 rounded-md border border-border bg-panel p-3 sm:grid-cols-3">
                       <div>
                         <div className="text-ink-muted">Lifecycle Status</div>
-                        <div className="font-semibold text-ink">{detailSession.lifecycleStatus}</div>
+                        <div className="font-semibold text-ink">{detailSession.lifecycleStatus === 'READY' ? 'Available' : 'Preparing'}</div>
                       </div>
                       <div>
                         <div className="text-ink-muted">Recorded Duration</div>

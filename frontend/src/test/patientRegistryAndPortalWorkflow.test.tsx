@@ -634,9 +634,9 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: /Personal Research Portal/i }),
+      await screen.findByRole('heading', { level: 1, name: /Your research portal/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/research prototype, not a medical diagnostic/i)).toBeInTheDocument();
+    expect(screen.getByText(/does not provide medical advice, diagnosis, or emergency services/i)).toBeInTheDocument();
 
     // Sidebar hides clinical/admin/research routes AND empty section headings from patient-only user
     const nav = screen.getByRole('navigation', { name: 'Primary workspace navigation' });
@@ -645,13 +645,13 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     expect(within(nav).queryByRole('link', { name: /Admin Governance/i })).not.toBeInTheDocument();
     expect(within(nav).queryByRole('link', { name: /Recordings/i })).not.toBeInTheDocument();
     expect(within(nav).queryByRole('link', { name: /Research/i })).not.toBeInTheDocument();
-    expect(within(nav).queryByText('Data & Simulation')).not.toBeInTheDocument();
-    expect(within(nav).queryByText('Pipeline & Analysis')).not.toBeInTheDocument();
+    expect(within(nav).queryByText('Recordings')).not.toBeInTheDocument();
+    expect(within(nav).queryByText('Analysis')).not.toBeInTheDocument();
 
     // Wait for sanitized summary metrics
     expect(await screen.findByText('6.25 / valid hr')).toBeInTheDocument();
     expect(screen.getByText('8.5%')).toBeInTheDocument();
-    expect(screen.getByText('Predicted Event Rate (/valid hr)')).toBeInTheDocument();
+    expect(screen.getByText('Research event rate (per valid hour)')).toBeInTheDocument();
 
     // Ensure sensitive clinical/internal strings never appear
     const mainText = screen.getByRole('main').textContent ?? '';
@@ -660,14 +660,14 @@ describe('M5 Stage 4 Patient Registry & Patient Portal', () => {
     expect(mainText).not.toContain('output_npz');
 
     // Inspect session summary drilldown
-    await user.click(screen.getByRole('button', { name: 'Inspect Session Summary' }));
-    expect(await screen.findByText(/Verified Session Detail Projection/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'View summary' }));
+    expect(await screen.findByText(/Additional recording summary details/i)).toBeInTheDocument();
     expect((await axe.run(container)).violations).toHaveLength(0);
 
     // Withdraw consent workflow immediately withholds summaries
-    await user.click(screen.getByRole('button', { name: 'Withdraw Consent' }));
-    await user.click(screen.getByRole('button', { name: 'Confirm Withdrawal' }));
-    expect(await screen.findByText(/Portal summary consent withdrawn/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Withdraw sharing consent' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm withdrawal' }));
+    expect(await screen.findByText(/Sharing consent withdrawn/i)).toBeInTheDocument();
     expect((await axe.run(container)).violations).toHaveLength(0);
 
     // Direct navigation to restricted routes is blocked cleanly by RequireRole

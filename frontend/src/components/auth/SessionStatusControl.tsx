@@ -40,6 +40,9 @@ export function SessionStatusControl() {
   }
 
   if (auth.status === 'authenticated' && auth.session !== null) {
+    if (auth.hasRole('patient') && !auth.hasAnyRole(['researcher_analyst', 'clinician_reviewer', 'ml_operator', 'system_admin'])) {
+      return <><Badge variant="info" icon={<UserCheck className="size-3.5" />}>{auth.session.displayName ?? 'Participant'}</Badge><Button variant="outline" size="sm" onClick={auth.signOut} leftIcon={<LogOut className="size-3.5" />}>Sign Out</Button></>;
+    }
     const expiryTime = new Date(auth.session.expiresAtIso).toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',

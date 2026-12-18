@@ -7,7 +7,6 @@ import { useAuth } from '@/lib/auth';
 import { formatUtcTimestamp } from '@/lib/patients/validation';
 import { AccountLifecycleErrorState } from '@/components/patients';
 import {
-  Badge,
   Button,
   Card,
   CardContent,
@@ -15,8 +14,6 @@ import {
   CardHeader,
   CardTitle,
   EmptyState,
-  Input,
-  Label,
   LoadingState,
   StatusBadge,
 } from '@/components/ui';
@@ -39,7 +36,6 @@ export function PatientConsentCard({
   const { signOut } = useAuth();
   const withdrawMutation = useWithdrawOwnPatientConsentMutation();
   const [confirmWithdrawOpen, setConfirmWithdrawOpen] = useState(false);
-  const [policyNote, setPolicyNote] = useState('');
   const [withdrawFeedback, setWithdrawFeedback] = useState<string | null>(null);
 
   const badgeStatus: 'active' | 'warning' | 'unconnected' =
@@ -52,14 +48,13 @@ export function PatientConsentCard({
   const handleConfirmWithdraw = () => {
     setWithdrawFeedback(null);
     withdrawMutation.reset();
-    const cleanPolicy = policyNote.trim() || consent?.latestPolicyVersion || undefined;
     withdrawMutation.mutate(
-      cleanPolicy ? { policyVersion: cleanPolicy } : undefined,
+      consent?.latestPolicyVersion ? { policyVersion: consent.latestPolicyVersion } : undefined,
       {
-        onSuccess: (updated) => {
+        onSuccess: () => {
           setConfirmWithdrawOpen(false);
           setWithdrawFeedback(
-            `Portal summary consent withdrawn (${updated.latestPolicyVersion ?? 'active policy'}). Personal session summaries are now withheld.`,
+            'Sharing consent withdrawn. Research summaries are no longer shown in this portal.',
           );
         },
       },
@@ -72,13 +67,13 @@ export function PatientConsentCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <FileCheck2 className="size-4 text-ink" aria-hidden="true" />
-            <CardTitle>Portal Summary Consent</CardTitle>
+            <CardTitle>Sharing consent</CardTitle>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {consent && (
               <StatusBadge
                 status={badgeStatus}
-                label={`${consent.consentScope}: ${consent.effectiveStatus}`}
+                label={consent.effectiveStatus === 'GRANTED' ? 'Active' : consent.effectiveStatus === 'WITHDRAWN' ? 'Withdrawn' : 'Not active'}
               />
             )}
             <Button
@@ -97,8 +92,7 @@ export function PatientConsentCard({
           </div>
         </div>
         <CardDescription>
-          Personal portal summary visibility is governed strictly by your latest{' '}
-          <code>PORTAL_SUMMARY_READ</code> consent record.
+          Your consent controls whether your study team may share research summaries in this portal.
         </CardDescription>
       </CardHeader>
 
@@ -126,15 +120,15 @@ export function PatientConsentCard({
           <>
             <div className="grid gap-3 rounded-md border border-border bg-subtle p-3.5 text-xs sm:grid-cols-3">
               <div>
-                <div className="text-ink-muted">Portal Link Status</div>
+              <div className="text-ink-muted">Account link</div>
                 <div className="font-semibold text-ink">
-                  {consent.linked ? 'ACTIVE 1:1 LINK' : 'NOT LINKED'}
+                  {consent.linked ? 'Connected' : 'Not connected'}
                 </div>
               </div>
               <div>
-                <div className="text-ink-muted">Policy Version</div>
-                <div className="font-mono text-ink">
-                  {consent.latestPolicyVersion ?? 'Not yet recorded'}
+                <div className="text-ink-muted">Consent status</div>
+                <div className="text-ink">
+                  {consent.effectiveStatus === 'GRANTED' ? 'Active' : consent.effectiveStatus === 'WITHDRAWN' ? 'Withdrawn' : 'Not active'}
                 </div>
               </div>
               <div>
@@ -148,42 +142,26 @@ export function PatientConsentCard({
                 {!confirmWithdrawOpen ? (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="text-xs text-ink-secondary">
-                      You may withdraw your <code>PORTAL_SUMMARY_READ</code> consent at any time.
-                      Withdrawing hides portal summaries immediately.
+                      You may withdraw sharing consent at any time. Withdrawing hides summaries from this portal.
                     </p>
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       onClick={() => {
-                        setPolicyNote(consent.latestPolicyVersion ?? '');
                         setConfirmWithdrawOpen(true);
                         withdrawMutation.reset();
                       }}
                       leftIcon={<ShieldOff className="size-3.5" />}
                     >
-                      Withdraw Consent
+                      Withdraw sharing consent
                     </Button>
                   </div>
                 ) : (
                   <div className="space-y-3" role="region" aria-label="Confirm consent withdrawal">
                     <p className="text-xs font-medium text-ink">
-                      Confirm withdrawal of <code>PORTAL_SUMMARY_READ</code> consent? Your portal
-                      session summaries will immediately become inaccessible until re-granted.
+                      Confirm withdrawal? Your research summaries will no longer appear in this portal.
                     </p>
-                    <div className="max-w-xs space-y-1">
-                      <Label htmlFor="portal-withdraw-policy-version">
-                        Policy Version (optional)
-                      </Label>
-                      <Input
-                        id="portal-withdraw-policy-version"
-                        mono
-                        maxLength={64}
-                        value={policyNote}
-                        onChange={(e) => setPolicyNote(e.target.value)}
-                        placeholder="m5-portal-consent-v1"
-                      />
-                    </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
@@ -192,7 +170,7 @@ export function PatientConsentCard({
                         loading={withdrawMutation.isPending}
                         onClick={handleConfirmWithdraw}
                       >
-                        Confirm Withdrawal
+                        Confirm withdrawal
                       </Button>
                       <Button
                         type="button"
@@ -201,7 +179,7 @@ export function PatientConsentCard({
                         disabled={withdrawMutation.isPending}
                         onClick={() => setConfirmWithdrawOpen(false)}
                       >
-                        Keep Active Consent
+                        Keep consent active
                       </Button>
                     </div>
                   </div>
@@ -216,8 +194,8 @@ export function PatientConsentCard({
               {consent.history.length === 0 ? (
                 <EmptyState
                   icon={<FileCheck2 className="size-7" aria-hidden="true" />}
-                  title="No portal consent history recorded"
-                  description="When an active portal link and GRANTED consent exist, events appear here chronologically."
+                title="No consent history recorded"
+                description="Sharing consent events will appear here."
                 />
               ) : (
                 <ul
@@ -230,13 +208,7 @@ export function PatientConsentCard({
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <StatusBadge
-                          status={ev.eventType === 'GRANTED' ? 'active' : 'warning'}
-                          label={ev.eventType}
-                        />
-                        <Badge variant="neutral" mono>
-                          {ev.policyVersion}
-                        </Badge>
+                        <StatusBadge status={ev.eventType === 'GRANTED' ? 'active' : 'warning'} label={ev.eventType === 'GRANTED' ? 'Sharing enabled' : 'Sharing withdrawn'} />
                       </div>
                       <span className="text-ink-muted tabular-nums">
                         {formatUtcTimestamp(ev.occurredAt)}

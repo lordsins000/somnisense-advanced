@@ -45,6 +45,10 @@ export function SettingsPage() {
     new Map(activeMemberships.map((m) => [m.tenantId, m])).values(),
   );
 
+  if (hasRole('patient') && !hasRole('system_admin') && !hasRole('researcher_analyst') && !hasRole('clinician_reviewer') && !hasRole('ml_operator')) {
+    return <div className="mx-auto max-w-2xl space-y-5"><section><Badge variant="info">Participant portal</Badge><h1 className="mt-3 text-2xl font-semibold">My account</h1><p className="mt-2 text-sm text-ink-secondary">Account details are managed by your organization.</p></section><Card><CardHeader><CardTitle>Signed-in account</CardTitle><CardDescription>Contact your study team if these details need to be updated.</CardDescription></CardHeader><CardContent className="space-y-3 text-sm"><div><p className="text-xs text-ink-muted">Name</p><p className="font-medium">{session?.displayName ?? 'Not provided by your sign-in service'}</p></div><div><p className="text-xs text-ink-muted">Account status</p><StatusBadge status={session?.accountStatus === 'ACTIVE' || !session?.accountStatus ? 'active' : 'warning'} label={session?.accountStatus === 'ACTIVE' || !session?.accountStatus ? 'Active' : session.accountStatus === 'PENDING_ACTIVATION' ? 'Pending' : 'Suspended'} /></div><Button asChild variant="outline" size="sm"><Link to="/patient-portal">Return to your portal</Link></Button></CardContent></Card></div>;
+  }
+
   const handleManualTenantBind = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setTenantInputError(null);
