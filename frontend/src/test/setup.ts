@@ -11,7 +11,7 @@ if (typeof window.matchMedia !== 'function') {
     writable: true,
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
-      matches: false,
+      matches: query === '(min-width: 1440px)',
       media: query,
       onchange: null,
       addListener: vi.fn(),
