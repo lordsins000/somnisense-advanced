@@ -1,0 +1,7 @@
+# Ensure POSIX shell scripts keep LF line endings on Windows checkouts.
+*.sh text eol=lf
+mvnw text eol=lf
+
+# Preserve Windows batch CRLF line endings.
+*.cmd text eol=crlf
+*.bat text eol=crlf
